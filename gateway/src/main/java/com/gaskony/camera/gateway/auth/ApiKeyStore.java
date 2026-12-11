@@ -50,7 +50,9 @@ public class ApiKeyStore {
         try {
             String json = new String(Files.readAllBytes(storeFile.toPath()), StandardCharsets.UTF_8);
             Map<String, PersistedKey> loaded = GSON.fromJson(json, MAP_TYPE);
-            if (loaded == null) return new ConcurrentHashMap<>();
+            if (loaded == null) {
+                return new ConcurrentHashMap<>();
+            }
             logger.info("Loaded {} API key(s) from {}", loaded.size(), storeFile.getName());
             return new ConcurrentHashMap<>(loaded);
         } catch (Exception e) {
@@ -64,7 +66,9 @@ public class ApiKeyStore {
      * Silently does nothing if no store file is available.
      */
     public void save(Map<String, PersistedKey> keys) {
-        if (storeFile == null) return;
+        if (storeFile == null) {
+            return;
+        }
         try {
             String json = GSON.toJson(keys);
             Files.write(storeFile.toPath(), json.getBytes(StandardCharsets.UTF_8));

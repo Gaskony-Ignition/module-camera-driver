@@ -69,7 +69,10 @@ subprojects {
         configure<CheckstyleExtension> {
             toolVersion = "14.4.0"
             configFile = rootProject.file("config/checkstyle/checkstyle.xml")
-            isIgnoreFailures = true
+            isIgnoreFailures = false
+            // The config reports at "warning" severity, which never fails a build
+            // on its own; zero tolerated warnings makes isIgnoreFailures bite.
+            maxWarnings = 0
         }
 
         // Checkstyle 11+ runs only on Java 21+. Only the Checkstyle worker uses this

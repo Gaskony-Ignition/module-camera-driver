@@ -74,7 +74,7 @@ public class LegacyCameraExtensionPoint extends DeviceExtensionPoint<CameraConfi
      * every reconnect / restart of the device, so the operator's log isn't
      * flooded but they always see the warning at least once per startup.
      */
-    private static final Set<String> warnedDevices = ConcurrentHashMap.newKeySet();
+    private static final Set<String> WARNED_DEVICES = ConcurrentHashMap.newKeySet();
 
     private volatile Go2RtcManager go2RtcManager;
 
@@ -98,7 +98,7 @@ public class LegacyCameraExtensionPoint extends DeviceExtensionPoint<CameraConfi
         CameraConfig deviceConfig) {
 
         String deviceName = context.getName();
-        if (warnedDevices.add(deviceName)) {
+        if (WARNED_DEVICES.add(deviceName)) {
             logger.warn(
                 "Device '{}' is using the legacy Camera Driver type "
                 + "'{}'. The device will continue to work, but please "

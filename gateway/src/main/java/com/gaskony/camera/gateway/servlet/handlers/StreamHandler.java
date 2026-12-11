@@ -81,7 +81,7 @@ public class StreamHandler extends BaseHandler {
 
     // Ceiling on abandoned (stalled-write) stream-writer threads outstanding at once.
     // Each stall event pins one daemon thread that may never return (see
-    // abandonedWriterCount below and the field comment on writeStallTimeoutMs for why
+    // ABANDONED_WRITER_COUNT below and the field comment on writeStallTimeoutMs for why
     // it can't be force-unblocked). A cached pool never reclaims those threads, so an
     // unbounded run of stalls against alive-but-not-reading peers (zero-window ACKs
     // keep the write technically "in progress" instead of throwing) can exhaust native
@@ -99,9 +99,9 @@ public class StreamHandler extends BaseHandler {
      * coordinates the race between "the write stalled" and "the write completed
      * anyway" so each abandoned write is counted exactly once.
      */
-    private static final AtomicInteger abandonedWriterCount = new AtomicInteger(0);
+    private static final AtomicInteger ABANDONED_WRITER_COUNT = new AtomicInteger(0);
 
-    private static final AtomicLong writeThreadCounter = new AtomicLong();
+    private static final AtomicLong WRITE_THREAD_COUNTER = new AtomicLong();
 
     /**
      * Static, cached-thread-pool executor backing the bounded stream writes in
@@ -114,7 +114,7 @@ public class StreamHandler extends BaseHandler {
 
     private static ExecutorService newStreamWriteExecutor() {
         return Executors.newCachedThreadPool(r -> {
-            Thread t = new Thread(r, "camera-stream-writer-" + writeThreadCounter.incrementAndGet());
+            Thread t = new Thread(r, "camera-stream-writer-" + WRITE_THREAD_COUNTER.incrementAndGet());
             t.setDaemon(true);
             return t;
         });
@@ -182,7 +182,7 @@ public class StreamHandler extends BaseHandler {
     private static final int PROXY_STREAMED = 200;
     /** {@link #proxyStream} result: the upstream source could not be reached / returned no body. */
     private static final int PROXY_CONNECT_ERROR = -1;
-    private static final AtomicInteger activeStreams = new AtomicInteger(0);
+    private static final AtomicInteger ACTIVE_STREAMS = new AtomicInteger(0);
 
     public StreamHandler(GatewayContext context,
                          CameraExtensionPoint cameraExtensionPoint,
@@ -192,13 +192,17 @@ public class StreamHandler extends BaseHandler {
         super(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
     }
 
-    public static int getActiveStreams() { return activeStreams.get(); }
-    public static int getMaxConcurrentStreams() { return MAX_CONCURRENT_STREAMS; }
+    public static int getActiveStreams() {
+        return ACTIVE_STREAMS.get();
+    }
+    public static int getMaxConcurrentStreams() {
+        return MAX_CONCURRENT_STREAMS;
+    }
 
     public static void resetCounters() {
-        activeStreams.set(0);
+        ACTIVE_STREAMS.set(0);
         writeStallTimeoutMs = DEFAULT_WRITE_STALL_TIMEOUT_MS;
-        abandonedWriterCount.set(0);
+        ABANDONED_WRITER_COUNT.set(0);
     }
 
     /** Test seam: shrink the write-stall timeout so tests don't have to wait 20s. */
@@ -208,7 +212,7 @@ public class StreamHandler extends BaseHandler {
 
     /** Test seam: read the current abandoned stream-writer thread count. */
     static int getAbandonedWriterCountForTesting() {
-        return abandonedWriterCount.get();
+        return ABANDONED_WRITER_COUNT.get();
     }
 
     public Object handle(RequestContext requestContext, HttpServletResponse response) throws Exception {
@@ -223,12 +227,12 @@ public class StreamHandler extends BaseHandler {
             return null;
         }
 
-        if (activeStreams.get() >= MAX_CONCURRENT_STREAMS) {
+        if (ACTIVE_STREAMS.get() >= MAX_CONCURRENT_STREAMS) {
             response.sendError(503, "Maximum concurrent streams reached");
             return null;
         }
 
-        activeStreams.incrementAndGet();
+        ACTIVE_STREAMS.incrementAndGet();
         long startTime = System.currentTimeMillis();
         String deviceName = null;
         String profileToken = null;
@@ -252,8 +256,12 @@ public class StreamHandler extends BaseHandler {
             if (fpsParam != null && !fpsParam.trim().isEmpty()) {
                 try {
                     fps = Integer.parseInt(fpsParam);
-                    if (fps < 1) fps = 1;
-                    if (fps > 30) fps = 30;
+                    if (fps < 1) {
+                        fps = 1;
+                    }
+                    if (fps > 30) {
+                        fps = 30;
+                    }
                 } catch (NumberFormatException e) {
                     logger.warn("Invalid FPS parameter: {}", fpsParam);
                 }
@@ -356,7 +364,7 @@ public class StreamHandler extends BaseHandler {
                 response.sendError(500, "Internal server error");
             }
         } finally {
-            activeStreams.decrementAndGet();
+            ACTIVE_STREAMS.decrementAndGet();
         }
 
         return null;
@@ -456,7 +464,7 @@ public class StreamHandler extends BaseHandler {
      */
     private int proxyStream(String sourceUrl, HttpServletResponse response,
                             String deviceName, long startTime) {
-        int abandonedNow = abandonedWriterCount.get();
+        int abandonedNow = ABANDONED_WRITER_COUNT.get();
         if (abandonedNow >= MAX_ABANDONED_WRITERS) {
             logger.warn("Refusing to start proxied stream for device {} - {} abandoned stream-writer "
                 + "thread(s) already outstanding (ceiling {}); a client appears to be blackholing "
@@ -523,7 +531,7 @@ public class StreamHandler extends BaseHandler {
                         // this finally block wins (the write finished right at the timeout
                         // boundary, before being marked), nothing is counted at all. Each
                         // abandoned write is therefore counted exactly once — see
-                        // abandonedWriterCount's field javadoc.
+                        // ABANDONED_WRITER_COUNT's field javadoc.
                         AtomicBoolean abandonedClaimed = new AtomicBoolean(false);
 
                         // Run the write on a dedicated thread so a client that stops reading
@@ -545,7 +553,7 @@ public class StreamHandler extends BaseHandler {
                                         // The timeout handler already claimed this write as
                                         // abandoned (and incremented the counter) before it
                                         // finally returned/threw — undo that now.
-                                        int remaining = abandonedWriterCount.decrementAndGet();
+                                        int remaining = ABANDONED_WRITER_COUNT.decrementAndGet();
                                         logger.debug("Previously abandoned stream writer thread for "
                                             + "device {} finally completed - abandoned count now {}",
                                             deviceName, remaining);
@@ -566,7 +574,7 @@ public class StreamHandler extends BaseHandler {
                             writeResult.get(writeStallTimeoutMs, TimeUnit.MILLISECONDS);
                         } catch (TimeoutException te) {
                             if (abandonedClaimed.compareAndSet(false, true)) {
-                                int count = abandonedWriterCount.incrementAndGet();
+                                int count = ABANDONED_WRITER_COUNT.incrementAndGet();
                                 logger.warn("Stream proxy write stalled after {} ms (client not reading — "
                                     + "likely gone without a clean disconnect), abandoning writer thread "
                                     + "and closing upstream - device: {}, abandoned writer threads now {} "

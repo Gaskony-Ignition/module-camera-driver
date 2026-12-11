@@ -197,7 +197,9 @@ public class GatewayLogHandler extends BaseHandler {
     }
 
     private int parseLogLines(String linesParam) {
-        if (linesParam == null || linesParam.isEmpty()) return DEFAULT_LOG_LINES;
+        if (linesParam == null || linesParam.isEmpty()) {
+            return DEFAULT_LOG_LINES;
+        }
         try {
             int lines = Integer.parseInt(linesParam);
             return Math.max(1, Math.min(lines, MAX_LOG_LINES));
@@ -207,7 +209,9 @@ public class GatewayLogHandler extends BaseHandler {
     }
 
     private long parseAfterEventId(String afterParam) {
-        if (afterParam == null || afterParam.isEmpty()) return 0;
+        if (afterParam == null || afterParam.isEmpty()) {
+            return 0;
+        }
         try {
             return Long.parseLong(afterParam);
         } catch (NumberFormatException e) {
@@ -220,7 +224,9 @@ public class GatewayLogHandler extends BaseHandler {
         if (levelParam != null && !levelParam.isEmpty()) {
             for (String level : levelParam.split(",")) {
                 String trimmed = level.trim().toUpperCase();
-                if (!trimmed.isEmpty()) filter.add(trimmed);
+                if (!trimmed.isEmpty()) {
+                    filter.add(trimmed);
+                }
             }
         }
         return filter;

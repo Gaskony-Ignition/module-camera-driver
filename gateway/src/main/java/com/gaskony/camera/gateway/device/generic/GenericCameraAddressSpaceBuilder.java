@@ -143,10 +143,18 @@ public class GenericCameraAddressSpaceBuilder {
      * Package-private to allow direct testing without the OPC-UA server stack.
      */
     static org.eclipse.milo.opcua.stack.core.types.builtin.NodeId selectDataType(Object value) {
-        if (value instanceof Boolean) return Identifiers.Boolean;
-        if (value instanceof Integer) return Identifiers.Int32;
-        if (value instanceof Long) return Identifiers.Int64;
-        if (value instanceof Double) return Identifiers.Double;
+        if (value instanceof Boolean) {
+            return Identifiers.Boolean;
+        }
+        if (value instanceof Integer) {
+            return Identifiers.Int32;
+        }
+        if (value instanceof Long) {
+            return Identifiers.Int64;
+        }
+        if (value instanceof Double) {
+            return Identifiers.Double;
+        }
         return Identifiers.String;
     }
 

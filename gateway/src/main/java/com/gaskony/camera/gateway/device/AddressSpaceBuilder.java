@@ -9,7 +9,6 @@ import com.gaskony.camera.gateway.onvif.PTZStatus;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaFolderNode;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaMethodNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
@@ -221,11 +220,21 @@ public class AddressSpaceBuilder {
      * Package-private to allow direct testing without the OPC-UA server stack.
      */
     static org.eclipse.milo.opcua.stack.core.types.builtin.NodeId selectDataType(Object value) {
-        if (value instanceof String) return Identifiers.String;
-        if (value instanceof Integer) return Identifiers.Int32;
-        if (value instanceof Long) return Identifiers.Int64;
-        if (value instanceof Double) return Identifiers.Double;
-        if (value instanceof Boolean) return Identifiers.Boolean;
+        if (value instanceof String) {
+            return Identifiers.String;
+        }
+        if (value instanceof Integer) {
+            return Identifiers.Int32;
+        }
+        if (value instanceof Long) {
+            return Identifiers.Int64;
+        }
+        if (value instanceof Double) {
+            return Identifiers.Double;
+        }
+        if (value instanceof Boolean) {
+            return Identifiers.Boolean;
+        }
         return Identifiers.String;
     }
 
@@ -561,7 +570,9 @@ public class AddressSpaceBuilder {
      * Package-private for direct testing.
      */
     static double clampPtz(double v) {
-        if (Double.isNaN(v)) return 0.0;
+        if (Double.isNaN(v)) {
+            return 0.0;
+        }
         return Math.max(-1.0, Math.min(1.0, v));
     }
 

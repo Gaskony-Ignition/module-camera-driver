@@ -25,16 +25,18 @@ public final class RateLimiter {
      *  that Perspective component polling (snapshot every 5s × N cameras) never hits it. */
     private static final int MAX_REQUESTS_PER_IP = 600;
 
-    private static final Map<String, AtomicInteger> requestsPerIP = new ConcurrentHashMap<>();
+    private static final Map<String, AtomicInteger> REQUESTS_PER_IP = new ConcurrentHashMap<>();
 
-    private static final ScheduledExecutorService rateLimitExecutor =
+    private static final ScheduledExecutorService RATE_LIMIT_EXECUTOR =
         Executors.newScheduledThreadPool(1, r -> {
             Thread t = new Thread(r, "CameraDriver-RateLimit-Cleanup");
             t.setDaemon(true);
             return t;
         });
 
-    private RateLimiter() { throw new AssertionError("Utility class"); }
+    private RateLimiter() {
+        throw new AssertionError("Utility class");
+    }
 
     /**
      * Checks and enforces per-IP rate limiting.
@@ -43,7 +45,7 @@ public final class RateLimiter {
      */
     public static boolean checkRateLimit(HttpServletRequest request, HttpServletResponse response) throws IOException {
         String clientIP = getClientIP(request);
-        AtomicInteger ipRequests = requestsPerIP.computeIfAbsent(clientIP, k -> new AtomicInteger(0));
+        AtomicInteger ipRequests = REQUESTS_PER_IP.computeIfAbsent(clientIP, k -> new AtomicInteger(0));
 
         int currentCount = ipRequests.incrementAndGet();
         if (currentCount > MAX_REQUESTS_PER_IP) {
@@ -55,15 +57,15 @@ public final class RateLimiter {
 
         // Safety valve: if map exceeds threshold, clear stale entries to prevent unbounded growth.
         // Each entry represents at most 1 minute of rate-limit state, so clearing is safe.
-        if (requestsPerIP.size() > 10_000) {
+        if (REQUESTS_PER_IP.size() > 10_000) {
             logger.warn("Rate limiter IP map exceeded 10,000 entries — clearing stale state");
-            requestsPerIP.clear();
+            REQUESTS_PER_IP.clear();
         }
 
-        rateLimitExecutor.schedule(() -> {
+        RATE_LIMIT_EXECUTOR.schedule(() -> {
             ipRequests.decrementAndGet();
             if (ipRequests.get() == 0) {
-                requestsPerIP.remove(clientIP);
+                REQUESTS_PER_IP.remove(clientIP);
             }
         }, 60, TimeUnit.SECONDS);
 
@@ -87,14 +89,14 @@ public final class RateLimiter {
 
     /** Returns number of IPs currently tracked (for diagnostics). */
     public static int getConnectedClientCount() {
-        return requestsPerIP.size();
+        return REQUESTS_PER_IP.size();
     }
 
     /**
      * Clears all rate limit state. Call during module shutdown.
      */
     public static void reset() {
-        requestsPerIP.clear();
+        REQUESTS_PER_IP.clear();
     }
 
     /**
@@ -102,14 +104,14 @@ public final class RateLimiter {
      */
     public static void shutdown() {
         logger.info("Shutting down rate limiting executor...");
-        rateLimitExecutor.shutdown();
+        RATE_LIMIT_EXECUTOR.shutdown();
         try {
-            if (!rateLimitExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
-                rateLimitExecutor.shutdownNow();
+            if (!RATE_LIMIT_EXECUTOR.awaitTermination(5, TimeUnit.SECONDS)) {
+                RATE_LIMIT_EXECUTOR.shutdownNow();
                 logger.warn("Rate limiting executor did not terminate gracefully");
             }
         } catch (InterruptedException e) {
-            rateLimitExecutor.shutdownNow();
+            RATE_LIMIT_EXECUTOR.shutdownNow();
             Thread.currentThread().interrupt();
         }
         logger.info("Rate limiting executor shut down complete");

@@ -677,14 +677,22 @@ public class ONVIFClient implements Closeable {
                             if (resolution != null) {
                                 String width = getChildTextContent(resolution, "Width");
                                 String height = getChildTextContent(resolution, "Height");
-                                if (width != null) profile.setWidth(Integer.parseInt(width));
-                                if (height != null) profile.setHeight(Integer.parseInt(height));
+                                if (width != null) {
+                                    profile.setWidth(Integer.parseInt(width));
+                                }
+                                if (height != null) {
+                                    profile.setHeight(Integer.parseInt(height));
+                                }
                             }
 
                             String frameRate = getChildTextContent(videoEncoder, "FrameRate");
                             String bitrate = getChildTextContent(videoEncoder, "Bitrate");
-                            if (frameRate != null) profile.setFrameRate(Integer.parseInt(frameRate));
-                            if (bitrate != null) profile.setBitrate(Integer.parseInt(bitrate));
+                            if (frameRate != null) {
+                                profile.setFrameRate(Integer.parseInt(frameRate));
+                            }
+                            if (bitrate != null) {
+                                profile.setBitrate(Integer.parseInt(bitrate));
+                            }
                         }
 
                         // A profile carrying a PTZConfiguration is the authoritative ONVIF

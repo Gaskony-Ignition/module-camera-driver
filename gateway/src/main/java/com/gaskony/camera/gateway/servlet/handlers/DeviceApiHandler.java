@@ -84,7 +84,11 @@ public class DeviceApiHandler extends BaseHandler {
                         }
                     } catch (Exception e) {
                         logger.debug("Could not get additional info for device {}: {}", entry.getKey(), e.getMessage());
-                        try { deviceJson.put("infoError", true); } catch (Exception ignored) {}
+                        try {
+                            deviceJson.put("infoError", true);
+                        } catch (Exception ignored) {
+                            // best-effort marker; the device entry is returned either way
+                        }
                     }
                 } else {
                     // Non-ONVIF device — show effective (discovered or override) URLs

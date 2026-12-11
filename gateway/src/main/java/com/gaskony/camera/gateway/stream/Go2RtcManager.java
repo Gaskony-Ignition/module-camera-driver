@@ -20,7 +20,6 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -516,7 +515,9 @@ public class Go2RtcManager {
      * @param request the outgoing request to add the Authorization header to
      */
     public void applyApiAuth(HttpRequest request) {
-        if (apiPassword == null) return;
+        if (apiPassword == null) {
+            return;
+        }
         String credentials = "admin:" + apiPassword;
         String encoded = Base64.getEncoder().encodeToString(
             credentials.getBytes(StandardCharsets.UTF_8));
@@ -922,16 +923,22 @@ public class Go2RtcManager {
     public java.util.Map<String, JSONObject> getStreamsByName() {
         java.util.Map<String, JSONObject> result = new java.util.HashMap<>();
         JSONObject info = getStreamInfo();
-        if (!info.has("streams")) return result;
+        if (!info.has("streams")) {
+            return result;
+        }
         Object streamsObj = info.opt("streams");
-        if (!(streamsObj instanceof org.json.JSONArray)) return result;
+        if (!(streamsObj instanceof org.json.JSONArray)) {
+            return result;
+        }
         org.json.JSONArray streams = (org.json.JSONArray) streamsObj;
         for (int i = 0; i < streams.length(); i++) {
             Object item = streams.opt(i);
             if (item instanceof JSONObject) {
                 JSONObject s = (JSONObject) item;
                 String name = s.optString("name", null);
-                if (name != null) result.put(name, s);
+                if (name != null) {
+                    result.put(name, s);
+                }
             }
         }
         return result;

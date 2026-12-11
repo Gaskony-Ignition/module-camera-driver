@@ -28,7 +28,7 @@ public class CameraExtensionPoint extends DeviceExtensionPoint<CameraConfig> {
 
     public static final String TYPE_ID = "com.gaskony.camera.Camera";
 
-    private static final DeviceRegistry<CameraDevice> registry = new DeviceRegistry<>();
+    private static final DeviceRegistry<CameraDevice> REGISTRY = new DeviceRegistry<>();
 
     /**
      * Bounded executor used by {@link CameraDevice} to perform RTSP / HTTP /
@@ -162,19 +162,19 @@ public class CameraExtensionPoint extends DeviceExtensionPoint<CameraConfig> {
     }
 
     public static void registerDevice(String name, CameraDevice device) {
-        registry.register(name, device);
+        REGISTRY.register(name, device);
     }
 
     public static void unregisterDevice(String name) {
-        registry.unregister(name);
+        REGISTRY.unregister(name);
     }
 
     public CameraDevice getDevice(String name) {
-        return registry.get(name);
+        return REGISTRY.get(name);
     }
 
     public static Map<String, CameraDevice> getAllDevices() {
-        return registry.getAll();
+        return REGISTRY.getAll();
     }
 
     /**

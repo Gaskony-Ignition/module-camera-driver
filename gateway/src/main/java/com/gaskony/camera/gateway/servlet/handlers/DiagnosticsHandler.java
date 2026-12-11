@@ -51,8 +51,12 @@ public class DiagnosticsHandler extends BaseHandler {
         int runningCount = 0;
         int onvifCount = 0;
         for (CameraDevice d : allDevices.values()) {
-            if (DeviceStatus.isActive(d.getStatus())) runningCount++;
-            if (d.isOnvifAvailable()) onvifCount++;
+            if (DeviceStatus.isActive(d.getStatus())) {
+                runningCount++;
+            }
+            if (d.isOnvifAvailable()) {
+                onvifCount++;
+            }
         }
         result.put("runningCount", runningCount);
         result.put("onvifDeviceCount", onvifCount);
@@ -144,7 +148,9 @@ public class DiagnosticsHandler extends BaseHandler {
             JSONObject deviceCounts = new JSONObject();
             int onvifCount = 0;
             for (CameraDevice d : allDevices.values()) {
-                if (d.isOnvifAvailable()) onvifCount++;
+                if (d.isOnvifAvailable()) {
+                    onvifCount++;
+                }
             }
             deviceCounts.put("onvif", onvifCount);
             deviceCounts.put("generic", allDevices.size() - onvifCount);

@@ -9,7 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
-import java.util.HexFormat;
 
 /**
  * Handles extracting the correct go2rtc binary from classpath resources
@@ -140,7 +139,9 @@ public class Go2RtcBinaryExtractor {
 
     private byte[] hashResource(String resourceName) throws Exception {
         try (InputStream is = getClass().getClassLoader().getResourceAsStream(resourceName)) {
-            if (is == null) return null;
+            if (is == null) {
+                return null;
+            }
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[8192];
             int read;

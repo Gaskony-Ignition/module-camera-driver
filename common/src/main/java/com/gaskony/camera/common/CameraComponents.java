@@ -81,24 +81,31 @@ public class CameraComponents {
         int c = 0xFF89B4FA; // Catppuccin Mocha blue
 
         // Viewfinder bump: rows 2-3, columns 5-10
-        for (int y = 2; y <= 3; y++)
-            for (int x = 5; x <= 10; x++)
+        for (int y = 2; y <= 3; y++) {
+            for (int x = 5; x <= 10; x++) {
                 img.setRGB(x, y, c);
+            }
+        }
 
         // Camera body: rows 4-13, columns 1-14 (skip corners for rounding)
-        for (int y = 4; y <= 13; y++)
+        for (int y = 4; y <= 13; y++) {
             for (int x = 1; x <= 14; x++) {
-                if ((x == 1 || x == 14) && (y == 4 || y == 13)) continue;
+                if ((x == 1 || x == 14) && (y == 4 || y == 13)) {
+                    continue;
+                }
                 img.setRGB(x, y, c);
             }
+        }
 
         // Lens: clear a circle at center (7.5, 8.5) radius 2.5 to create a ring
-        for (int y = 4; y <= 13; y++)
+        for (int y = 4; y <= 13; y++) {
             for (int x = 1; x <= 14; x++) {
                 double dx = x - 7.5, dy = y - 8.5;
-                if (Math.sqrt(dx * dx + dy * dy) <= 2.5)
+                if (Math.sqrt(dx * dx + dy * dy) <= 2.5) {
                     img.setRGB(x, y, 0x00000000);
+                }
             }
+        }
 
         return img;
     }
@@ -112,12 +119,16 @@ public class CameraComponents {
         int c = 0xFF89B4FA;
 
         int[][] cells = {{1, 1, 7, 7}, {9, 1, 15, 7}, {1, 9, 7, 15}, {9, 9, 15, 15}};
-        for (int[] cell : cells)
-            for (int y = cell[1]; y <= cell[3]; y++)
+        for (int[] cell : cells) {
+            for (int y = cell[1]; y <= cell[3]; y++) {
                 for (int x = cell[0]; x <= cell[2]; x++) {
-                    if ((x == cell[0] || x == cell[2]) && (y == cell[1] || y == cell[3])) continue;
+                    if ((x == cell[0] || x == cell[2]) && (y == cell[1] || y == cell[3])) {
+                        continue;
+                    }
                     img.setRGB(x, y, c);
                 }
+            }
+        }
 
         return img;
     }

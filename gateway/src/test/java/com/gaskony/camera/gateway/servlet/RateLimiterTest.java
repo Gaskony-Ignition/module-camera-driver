@@ -11,7 +11,7 @@ import java.lang.reflect.Field;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for the RateLimiter static utility.
@@ -23,8 +23,8 @@ class RateLimiterTest {
 
     @BeforeEach
     void clearRequestsPerIP() throws Exception {
-        // Reset the static requestsPerIP map between tests so counts don't bleed across
-        Field field = RateLimiter.class.getDeclaredField("requestsPerIP");
+        // Reset the static REQUESTS_PER_IP map between tests so counts don't bleed across
+        Field field = RateLimiter.class.getDeclaredField("REQUESTS_PER_IP");
         field.setAccessible(true);
         Map<?, ?> map = (Map<?, ?>) field.get(null);
         map.clear();
@@ -81,7 +81,7 @@ class RateLimiterTest {
 
     @Test
     void testGetConnectedClientCount_InitiallyZero() {
-        // requestsPerIP was cleared in @BeforeEach
+        // REQUESTS_PER_IP was cleared in @BeforeEach
         assertThat(RateLimiter.getConnectedClientCount()).isEqualTo(0);
     }
 }

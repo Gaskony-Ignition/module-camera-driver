@@ -9,7 +9,9 @@ import jakarta.servlet.http.HttpServletResponse;
  */
 public final class CorsManager {
 
-    private CorsManager() { throw new AssertionError("Utility class"); }
+    private CorsManager() {
+        throw new AssertionError("Utility class");
+    }
 
     /**
      * Sets standard no-cache and CORS response headers.

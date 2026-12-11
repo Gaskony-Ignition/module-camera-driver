@@ -62,7 +62,9 @@ class AccessControlEndpointsTest {
     }
 
     record EndpointCase(String name, EndpointInvoker invoker) {
-        @Override public String toString() { return name; }
+        @Override public String toString() {
+            return name;
+        }
     }
 
     static Stream<EndpointCase> protectedEndpoints() {

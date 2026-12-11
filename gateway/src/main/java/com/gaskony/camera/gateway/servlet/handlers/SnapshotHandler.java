@@ -36,21 +36,21 @@ import java.util.concurrent.atomic.AtomicLong;
 public class SnapshotHandler extends BaseHandler {
 
     private static final int MAX_CONCURRENT_SNAPSHOTS = 50;
-    private static final AtomicInteger activeSnapshots = new AtomicInteger(0);
+    private static final AtomicInteger ACTIVE_SNAPSHOTS = new AtomicInteger(0);
 
     // Snapshot result cache: reuse a recent frame for concurrent / closely-spaced polls
     private static final long SNAPSHOT_CACHE_TTL_MS = 4_000;
-    private static final ConcurrentHashMap<String, byte[]> cachedSnapshots = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Long> cacheTimestamps = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, byte[]> CACHED_SNAPSHOTS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> CACHE_TIMESTAMPS = new ConcurrentHashMap<>();
 
     // Coalescing map: only one in-flight fetch per device+profile at a time
-    private static final ConcurrentHashMap<String, CompletableFuture<byte[]>> pendingFetches = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, CompletableFuture<byte[]>> PENDING_FETCHES = new ConcurrentHashMap<>();
 
     // Per-camera metrics
-    private static final ConcurrentHashMap<String, Long> lastFetchDurationMs = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Long> lastFetchTimestampMs = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, AtomicLong> fetchTotals = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, AtomicLong> fetchErrors = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> LAST_FETCH_DURATION_MS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> LAST_FETCH_TIMESTAMP_MS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, AtomicLong> FETCH_TOTALS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, AtomicLong> FETCH_ERRORS = new ConcurrentHashMap<>();
 
     public SnapshotHandler(GatewayContext context,
                            CameraExtensionPoint cameraExtensionPoint,
@@ -60,17 +60,21 @@ public class SnapshotHandler extends BaseHandler {
         super(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
     }
 
-    public static int getActiveSnapshots() { return activeSnapshots.get(); }
-    public static int getMaxConcurrentSnapshots() { return MAX_CONCURRENT_SNAPSHOTS; }
+    public static int getActiveSnapshots() {
+        return ACTIVE_SNAPSHOTS.get();
+    }
+    public static int getMaxConcurrentSnapshots() {
+        return MAX_CONCURRENT_SNAPSHOTS;
+    }
 
     public static void resetCounters() {
-        activeSnapshots.set(0);
+        ACTIVE_SNAPSHOTS.set(0);
     }
 
     public static void invalidateCache(String deviceName) {
         String prefix = deviceName + ":";
-        cachedSnapshots.keySet().removeIf(k -> k.startsWith(prefix));
-        cacheTimestamps.keySet().removeIf(k -> k.startsWith(prefix));
+        CACHED_SNAPSHOTS.keySet().removeIf(k -> k.startsWith(prefix));
+        CACHE_TIMESTAMPS.keySet().removeIf(k -> k.startsWith(prefix));
     }
 
     /**
@@ -82,37 +86,37 @@ public class SnapshotHandler extends BaseHandler {
      */
     public static void forgetDevice(String deviceName) {
         // Clear per-device metrics
-        lastFetchDurationMs.remove(deviceName);
-        lastFetchTimestampMs.remove(deviceName);
-        fetchTotals.remove(deviceName);
-        fetchErrors.remove(deviceName);
+        LAST_FETCH_DURATION_MS.remove(deviceName);
+        LAST_FETCH_TIMESTAMP_MS.remove(deviceName);
+        FETCH_TOTALS.remove(deviceName);
+        FETCH_ERRORS.remove(deviceName);
 
         // Clear cached snapshot frames (cache keys are "deviceName:profileToken")
         invalidateCache(deviceName);
 
         // Fail any in-flight futures for this device so waiters unblock immediately
         String prefix = deviceName + ":";
-        pendingFetches.forEach((key, future) -> {
+        PENDING_FETCHES.forEach((key, future) -> {
             if (key.startsWith(prefix)) {
                 future.completeExceptionally(new IllegalStateException("Device removed: " + deviceName));
             }
         });
-        pendingFetches.keySet().removeIf(k -> k.startsWith(prefix));
+        PENDING_FETCHES.keySet().removeIf(k -> k.startsWith(prefix));
     }
 
     /** Returns the set of device names that have been tracked (ever received a snapshot request). */
     public static Set<String> getTrackedDevices() {
-        return fetchTotals.keySet();
+        return FETCH_TOTALS.keySet();
     }
 
     /** Returns a metrics snapshot for one device: lastDurationMs, lastTimestampMs, totalFetches, errors. */
     public static Map<String, Object> getDeviceMetrics(String deviceName) {
         Map<String, Object> m = new HashMap<>();
-        m.put("lastFetchDurationMs", lastFetchDurationMs.getOrDefault(deviceName, -1L));
-        m.put("lastFetchTimestampMs", lastFetchTimestampMs.getOrDefault(deviceName, -1L));
-        AtomicLong totals = fetchTotals.get(deviceName);
+        m.put("lastFetchDurationMs", LAST_FETCH_DURATION_MS.getOrDefault(deviceName, -1L));
+        m.put("lastFetchTimestampMs", LAST_FETCH_TIMESTAMP_MS.getOrDefault(deviceName, -1L));
+        AtomicLong totals = FETCH_TOTALS.get(deviceName);
         m.put("totalFetches", totals != null ? totals.get() : 0L);
-        AtomicLong errors = fetchErrors.get(deviceName);
+        AtomicLong errors = FETCH_ERRORS.get(deviceName);
         m.put("fetchErrors", errors != null ? errors.get() : 0L);
         return m;
     }
@@ -128,13 +132,13 @@ public class SnapshotHandler extends BaseHandler {
             return null;
         }
 
-        if (activeSnapshots.get() >= MAX_CONCURRENT_SNAPSHOTS) {
+        if (ACTIVE_SNAPSHOTS.get() >= MAX_CONCURRENT_SNAPSHOTS) {
             logger.warn("Snapshot request rejected - max concurrent requests reached");
             response.sendError(503, "Maximum concurrent snapshot requests reached");
             return null;
         }
 
-        activeSnapshots.incrementAndGet();
+        ACTIVE_SNAPSHOTS.incrementAndGet();
         long startTime = System.currentTimeMillis();
 
         try {
@@ -182,8 +186,8 @@ public class SnapshotHandler extends BaseHandler {
             String cacheKey = deviceName + ":" + (resolvedProfile != null ? resolvedProfile : "");
 
             // 1. Serve from recent cache if available
-            Long cachedAt = cacheTimestamps.get(cacheKey);
-            byte[] cached = cachedSnapshots.get(cacheKey);
+            Long cachedAt = CACHE_TIMESTAMPS.get(cacheKey);
+            byte[] cached = CACHED_SNAPSHOTS.get(cacheKey);
             if (cached != null && cachedAt != null
                     && System.currentTimeMillis() - cachedAt < SNAPSHOT_CACHE_TTL_MS) {
                 sendResponse(response, requestContext, cached, deviceName, resolvedProfile, startTime);
@@ -192,7 +196,7 @@ public class SnapshotHandler extends BaseHandler {
 
             // 2. Coalesce concurrent requests: only one fetch per device+profile at a time
             CompletableFuture<byte[]> mine = new CompletableFuture<>();
-            CompletableFuture<byte[]> racing = pendingFetches.putIfAbsent(cacheKey, mine);
+            CompletableFuture<byte[]> racing = PENDING_FETCHES.putIfAbsent(cacheKey, mine);
 
             byte[] snapshotBytes;
             if (racing != null) {
@@ -209,12 +213,12 @@ public class SnapshotHandler extends BaseHandler {
             } else {
                 // We won the race — perform the actual camera fetch.
                 // The future MUST be completed (normally or exceptionally) and MUST be
-                // removed from pendingFetches regardless of outcome, otherwise waiters
+                // removed from PENDING_FETCHES regardless of outcome, otherwise waiters
                 // will block for the full join timeout on any unchecked exception.
                 try {
                     snapshotBytes = fetchSnapshotBytes(device, deviceName, resolvedProfile);
-                    cachedSnapshots.put(cacheKey, snapshotBytes);
-                    cacheTimestamps.put(cacheKey, System.currentTimeMillis());
+                    CACHED_SNAPSHOTS.put(cacheKey, snapshotBytes);
+                    CACHE_TIMESTAMPS.put(cacheKey, System.currentTimeMillis());
                     mine.complete(snapshotBytes);
                 } catch (IOException e) {
                     mine.completeExceptionally(e);
@@ -228,14 +232,14 @@ public class SnapshotHandler extends BaseHandler {
                     response.sendError(500, "Unexpected error during snapshot fetch");
                     return null;
                 } finally {
-                    pendingFetches.remove(cacheKey, mine);
+                    PENDING_FETCHES.remove(cacheKey, mine);
                 }
             }
 
             sendResponse(response, requestContext, snapshotBytes, deviceName, resolvedProfile, startTime);
 
         } finally {
-            activeSnapshots.decrementAndGet();
+            ACTIVE_SNAPSHOTS.decrementAndGet();
         }
 
         return null;
@@ -276,7 +280,7 @@ public class SnapshotHandler extends BaseHandler {
             }
 
             if (snapshotBytes == null || snapshotBytes.length == 0) {
-                fetchErrors.computeIfAbsent(deviceName, k -> new AtomicLong()).incrementAndGet();
+                FETCH_ERRORS.computeIfAbsent(deviceName, k -> new AtomicLong()).incrementAndGet();
                 throw new IOException(
                     "No snapshot source available. Configure a snapshot URL or ensure go2rtc with ffmpeg is running.");
             }
@@ -295,15 +299,15 @@ public class SnapshotHandler extends BaseHandler {
             if (!isJpeg || isHtml) {
                 logger.error("Camera returned {} instead of JPEG for device: {}",
                     isHtml ? "HTML content" : "non-JPEG content", deviceName);
-                fetchErrors.computeIfAbsent(deviceName, k -> new AtomicLong()).incrementAndGet();
+                FETCH_ERRORS.computeIfAbsent(deviceName, k -> new AtomicLong()).incrementAndGet();
                 throw new IOException("Camera returned non-JPEG content instead of snapshot image");
             }
 
             // Record successful fetch metrics
             long duration = System.currentTimeMillis() - fetchStart;
-            lastFetchDurationMs.put(deviceName, duration);
-            lastFetchTimestampMs.put(deviceName, System.currentTimeMillis());
-            fetchTotals.computeIfAbsent(deviceName, k -> new AtomicLong()).incrementAndGet();
+            LAST_FETCH_DURATION_MS.put(deviceName, duration);
+            LAST_FETCH_TIMESTAMP_MS.put(deviceName, System.currentTimeMillis());
+            FETCH_TOTALS.computeIfAbsent(deviceName, k -> new AtomicLong()).incrementAndGet();
 
             return snapshotBytes;
 

@@ -164,10 +164,16 @@ public record CameraConfig(General general, Connection connection, Streams strea
             this.displayName = displayName;
         }
 
-        public String getKey() { return key; }
-        public String getDisplayName() { return displayName; }
+        public String getKey() {
+            return key;
+        }
+        public String getDisplayName() {
+            return displayName;
+        }
 
         @Override
-        public String toString() { return displayName; }
+        public String toString() {
+            return displayName;
+        }
     }
 }

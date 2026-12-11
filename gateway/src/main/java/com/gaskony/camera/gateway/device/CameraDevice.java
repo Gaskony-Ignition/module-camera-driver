@@ -237,9 +237,15 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
             rtspEnabled, snapshotEnabled, mjpegEnabled, onvifEnabled);
 
         // User-configured URL overrides have highest priority
-        if (rtspEnabled) effectiveRtspUrl = nonEmpty(config.advanced().rtspUrl());
-        if (snapshotEnabled) effectiveSnapshotUrl = nonEmpty(config.advanced().snapshotUrl());
-        if (mjpegEnabled) effectiveMjpegUrl = nonEmpty(config.advanced().mjpegUrl());
+        if (rtspEnabled) {
+            effectiveRtspUrl = nonEmpty(config.advanced().rtspUrl());
+        }
+        if (snapshotEnabled) {
+            effectiveSnapshotUrl = nonEmpty(config.advanced().snapshotUrl());
+        }
+        if (mjpegEnabled) {
+            effectiveMjpegUrl = nonEmpty(config.advanced().mjpegUrl());
+        }
 
         // Try ONVIF first for PTZ control and URL discovery
         if (onvifEnabled) {
@@ -353,12 +359,16 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
 
         // Try standard RTSP port first
         String found = probeRtspOnPort(ip, RTSP_DEFAULT_PORT);
-        if (found != null) return found;
+        if (found != null) {
+            return found;
+        }
 
         // Try configured port if different
         if (configuredPort != RTSP_DEFAULT_PORT) {
             found = probeRtspOnPort(ip, configuredPort);
-            if (found != null) return found;
+            if (found != null) {
+                return found;
+            }
         }
 
         logger.info("No RTSP streams found on {}", ip);

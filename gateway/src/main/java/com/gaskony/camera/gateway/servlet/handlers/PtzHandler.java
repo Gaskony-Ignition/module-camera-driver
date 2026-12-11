@@ -38,7 +38,9 @@ public class PtzHandler extends BaseHandler {
         }
 
         CameraDevice device = resolvePtzDevice(requestContext, response);
-        if (device == null) return null;
+        if (device == null) {
+            return null;
+        }
 
         double pan = parseDouble(requestContext.getParameter("pan"), 0.0);
         double tilt = parseDouble(requestContext.getParameter("tilt"), 0.0);
@@ -75,7 +77,9 @@ public class PtzHandler extends BaseHandler {
         }
 
         CameraDevice device = resolvePtzDevice(requestContext, response);
-        if (device == null) return null;
+        if (device == null) {
+            return null;
+        }
 
         String profileToken = device.getDefaultProfileToken();
         if (profileToken == null) {
@@ -104,7 +108,9 @@ public class PtzHandler extends BaseHandler {
         }
 
         CameraDevice device = resolvePtzDevice(requestContext, response);
-        if (device == null) return null;
+        if (device == null) {
+            return null;
+        }
 
         String profileToken = device.getDefaultProfileToken();
         if (profileToken == null) {
@@ -165,7 +171,9 @@ public class PtzHandler extends BaseHandler {
     }
 
     private static double parseDouble(String value, double defaultValue) {
-        if (value == null || value.trim().isEmpty()) return defaultValue;
+        if (value == null || value.trim().isEmpty()) {
+            return defaultValue;
+        }
         try {
             return Double.parseDouble(value.trim());
         } catch (NumberFormatException e) {
