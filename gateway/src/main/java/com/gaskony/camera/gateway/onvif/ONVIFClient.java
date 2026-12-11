@@ -78,7 +78,17 @@ public class ONVIFClient implements Closeable {
         this.username = username;
         this.password = password;
         this.timeout = timeout * 1000; // Convert to milliseconds
-        this.sslValidationMode = sslValidationMode != null ? sslValidationMode : SslValidationMode.STRICT;
+        // TRUST_FIRST_USE (certificate pinning) was never implemented and is no longer
+        // selectable, but saved profiles may still hold it. Treat it as STRICT here so
+        // the hostname check is on too (only STRICT gets the real hostname verifier).
+        if (sslValidationMode == SslValidationMode.TRUST_FIRST_USE) {
+            logger.warn(
+                "ONVIFClient for {} has a saved TRUST_FIRST_USE SSL mode, which is not "
+                    + "implemented; using STRICT certificate validation.",
+                this.deviceUrl);
+        }
+        this.sslValidationMode = sslValidationMode == null || sslValidationMode == SslValidationMode.TRUST_FIRST_USE
+            ? SslValidationMode.STRICT : sslValidationMode;
 
         // Configure HTTP client.
         // HttpClient 5 splits what HttpClient 4's RequestConfig.setConnectTimeout()
@@ -166,18 +176,6 @@ public class ONVIFClient implements Closeable {
                 return SSLContextBuilder.create()
                     .loadTrustMaterial(null, acceptingTrustStrategy)
                     .build();
-
-            case TRUST_FIRST_USE:
-                // TRUST_FIRST_USE (certificate pinning) is not implemented — it would
-                // require persistent trust storage. Rather than throw (which would brick
-                // any device whose saved profile selects this mode), apply the secure
-                // STRICT behaviour and warn. Existing profiles keep loading; connections
-                // get full validation instead of a hard failure.
-                logger.warn(
-                    "ONVIFClient for {} requested TRUST_FIRST_USE SSL mode, which is not "
-                        + "implemented; falling back to STRICT certificate validation.",
-                    deviceUrl);
-                return SSLContext.getDefault();
 
             case STRICT:
             default:

@@ -944,7 +944,11 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
     private void onShutdown() {
         logger.info("Shutting down Camera device: {}", context.getName());
 
-        if (go2RtcStreamRegistered && go2RtcManager != null) {
+        // Not gated on go2RtcStreamRegistered: addStream can register the stream in
+        // go2rtc and still return false (timeout reading the reply), which would leave
+        // the producer URL, credentials included, running for a disabled camera.
+        // removeStream only logs at debug when the name is unknown.
+        if (go2RtcManager != null) {
             go2RtcManager.removeStream(context.getName());
             go2RtcStreamRegistered = false;
         }

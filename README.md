@@ -159,7 +159,9 @@ All fields belong to the single **Camera** device type.
 
 ## HTTP Endpoints
 
-All endpoints are at `/data/camera-driver/*` and require authentication.
+All endpoints are at `/data/camera-driver/*`. They require authentication (session, Basic Auth, API key or
+Perspective session token) except `/auth-status`, which reports whether the caller is authenticated, and
+`/mse-player.js`, a static script the player page loads.
 
 | Endpoint | Description |
 | ---------- | ------------- |
@@ -172,12 +174,17 @@ All endpoints are at `/data/camera-driver/*` and require authentication.
 | `/data/camera-driver/devices` | List all devices |
 | `/data/camera-driver/device/:name/status` | Device status |
 | `/data/camera-driver/connection-browser` | Connection Browser UI |
+| `/data/camera-driver/player` | Stand-alone live player page |
+| `/data/camera-driver/mse-player.js` | Player script used by the player page (no authentication) |
+| `/data/camera-driver/auth-status` | `{"authenticated": true/false}` for the caller (no authentication) |
+| `/data/camera-driver/diagnostics` | go2rtc and per-device diagnostics |
+| `/data/camera-driver/logs/gateway` | Recent gateway log lines (module-tagged by default) |
 | `/data/camera-driver/health` | Health check |
 | `/data/camera-driver/metrics` | Per-camera resource metrics |
 
 ## Current Status
 
-**Version**: 3.3.3 | **Status**: Production Ready
+**Version**: 3.3.4 | **Status**: Production Ready
 
 The gateway UI, the standalone dedicated page and the Perspective `CameraViewer`/`CameraGrid` components meet WCAG 2.1 AA, with one recorded exception in [a11y.json](a11y.json): Chromium never draws a focus ring on the standalone page's content frame once it holds a loaded document.
 
@@ -209,7 +216,7 @@ The gateway UI, the standalone dedicated page and the Perspective `CameraViewer`
 ./gradlew clean build        # Build module
 ./gradlew test               # Run tests
 ./gradlew clean build test   # Build and test
-# Output: build/CameraDriver-3.3.3.modl
+# Output: build/CameraDriver-3.3.4.modl
 ```
 
 ## License

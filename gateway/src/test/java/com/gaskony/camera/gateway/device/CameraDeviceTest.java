@@ -3,17 +3,22 @@ package com.gaskony.camera.gateway.device;
 import com.gaskony.camera.gateway.onvif.DeviceInformation;
 import com.gaskony.camera.gateway.onvif.MediaProfile;
 import com.gaskony.camera.gateway.onvif.ONVIFClient;
+import com.gaskony.camera.gateway.stream.Go2RtcManager;
+import com.inductiveautomation.ignition.gateway.opcua.server.api.DeviceContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 /**
@@ -200,5 +205,26 @@ class CameraDeviceTest {
         getMapField("cachedStreamUris").put("profile_1", "rtsp://camera/stream1");
 
         assertThat(device.peekStreamUri("profile_unknown")).isNull();
+    }
+
+    // -----------------------------------------------------------------------
+    // Shutdown must remove the go2rtc stream even if this instance never saw
+    // addStream succeed (it can register server-side and still return false).
+    // -----------------------------------------------------------------------
+
+    @Test
+    void testShutdown_RemovesGo2RtcStream_EvenWhenRegisteredFlagIsFalse() throws Exception {
+        DeviceContext context = mock(DeviceContext.class);
+        when(context.getName()).thenReturn("FrontPTZ");
+        Go2RtcManager go2rtc = mock(Go2RtcManager.class);
+        setField("context", context);
+        setField("go2RtcManager", go2rtc);
+        setField("go2RtcStreamRegistered", false);
+
+        Method m = CameraDevice.class.getDeclaredMethod("onShutdown");
+        m.setAccessible(true);
+        m.invoke(device);
+
+        verify(go2rtc).removeStream("FrontPTZ");
     }
 }

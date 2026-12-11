@@ -1,355 +1,146 @@
-# Camera Driver Module - Testing Guide
+# Camera Driver Module - Testing
 
-## Overview
+How the module is tested and which actions have a test. Build and install steps are in
+[README.md](../README.md); the HTTP routes are in [USAGE.md](USAGE.md).
 
-The Camera Driver module is production-ready with comprehensive authentication, rate limiting, and automated testing. This guide explains both automated testing and manual testing with real cameras. The module supports two device types: **ONVIF Camera** (ONVIF protocol) and **Generic Camera** (RTSP/MJPEG/snapshot URLs).
+## Running the tests
 
-## What's Been Implemented
-
-### ✅ Complete Camera Driver Implementation
-- **ONVIF SOAP Client** - Full HTTP/HTTPS SOAP communication with XXE protection
-- **WS-UsernameToken Authentication** - Secure digest-based authentication
-- **Configurable SSL Validation** - STRICT, TRUST_FIRST_USE, or INSECURE modes
-- **Authenticated HTTP Endpoints** - Session auth, Basic Auth, and API key support
-- **Per-IP Rate Limiting** - 600 requests/minute per IP (DoS protection)
-- **GetDeviceInformation** - Retrieves manufacturer, model, firmware, serial number
-- **GetServices** - Discovers available ONVIF services
-- **GetMediaProfiles** - Retrieves media stream profiles
-- **PTZ Control** - Get status, absolute move, stop commands
-- **RTSP to MJPEG Streaming** - Live video streaming with authentication
-- **Snapshot Capture** - GetSnapshotUri with authentication
-- **Polling Mechanism** - Periodic device updates via ONVIFPoller
-- **Auto-Reconnect** - Exponential backoff retry logic
-- **OPC-UA Address Space** - Hierarchical nodes representing ONVIF data (DeviceInfo, MediaProfiles, PTZ, Status)
-- **Automated Test Suite** - 168 tests with 100% pass rate
-
-### 🔧 Components
-
-**ONVIF Layer:**
-- `ONVIFClient.java` - Main SOAP client for ONVIF communication
-- `ONVIFAuth.java` - WS-UsernameToken authentication generator
-- `DeviceInformation.java` - Device metadata model
-- `ONVIFService.java` - Service endpoint model
-
-**OPC-UA Layer:**
-- `AddressSpaceBuilder.java` - Builds OPC-UA nodes from ONVIF data
-- `ONVIFDevice.java` - Device lifecycle and integration
-
-## Automated Testing (v2.1.0)
-
-### Test Suite Overview
-
-The Camera Driver includes a comprehensive automated test suite with **168 tests** covering all core utilities.
-
-**Test Statistics:**
-- **Total Tests**: 168 (100% pass rate)
-- **Test Code**: 1,535 lines
-- **Execution Time**: ~2 seconds
-- **Framework**: JUnit 5.10.1, Mockito 5.8.0, AssertJ 3.25.1
-
-**Coverage:**
-| Component | Tests | Coverage | Status |
-|-----------|-------|----------|--------|
-| ValidationUtil | 87 | 100% methods | ✅ All passing |
-| ONVIFAuth | 21 | 100% methods | ✅ All passing |
-| XmlUtil | 33 | 100% methods | ✅ All passing |
-| ONVIFClient | 27 | Config & lifecycle | ✅ All passing |
-
-### Running Automated Tests
+Unit tests only. They run against mocks and jsdom, not a gateway, a browser or a camera.
 
 ```bash
-# Run all tests
-./gradlew test
-
-# Run tests with detailed output
-./gradlew test --info
-
-# Run specific test class
-./gradlew test --tests ValidationUtilTest
-
-# Generate test report
-./gradlew test
-# Report available at: build/reports/tests/test/index.html
+./gradlew test                      # gateway and common, JUnit 5 + Mockito + AssertJ
+cd web-ui && npm test               # Vitest + Testing Library
+./gradlew checkstyleMain checkstyleTest
 ```
 
-### Security Testing
+Reports: `gateway/build/reports/tests/test/index.html`. The test count is whatever
+`./gradlew test` and `npm test` print; it is not recorded here so it cannot go stale.
 
-All tests include security-focused scenarios:
-- ✅ **XSS injection** prevention validated
-- ✅ **SQL injection** prevention validated
-- ✅ **JNDI injection** prevention validated
-- ✅ **Path traversal** prevention validated
-- ✅ **XXE attacks** prevention validated
-- ✅ **Billion Laughs** expansion attack prevention validated
-- ✅ **Null byte injection** blocked
+## Testing against a gateway by hand
 
-### Test Examples
+`scripts/demo-cameras.sh` starts synthetic RTSP/MJPEG/snapshot cameras so the module can be
+exercised without hardware. Build with `./gradlew clean build`, install the `.modl` from
+`build/` under Config > System > Modules, then add a Camera device under
+Config > OPC UA > Device Connections. Check the module log with the `com.gaskony.camera`
+logger at DEBUG when something does not connect. Nothing in this section is automated.
 
-**ValidationUtil Tests (87 tests)**
-- Device name validation (alphanumeric, hyphens, underscores)
-- Profile token validation
-- IP address validation (IPv4, hostnames)
-- Port number validation
-- Timeout validation
-- Malicious input rejection (XSS, SQL injection, path traversal)
+## Action inventory
 
-**ONVIFAuth Tests (21 tests)**
-- WS-UsernameToken generation
-- Nonce randomness validation
-- Timestamp format verification
-- SHA-1 digest calculation
-- XML escaping in authentication headers
+Every action a user or caller can take, enumerated from `CameraRoutes.java`,
+`web-ui/src`, `CameraConfig.java`, `CameraComponentDelegate.java`, `AddressSpaceBuilder.java`
+and `ONVIFPoller.java`. A row counts as covered only when a test does the action on the real
+surface (real gateway, real browser, real camera or the demo cameras) and checks the real
+result. Mocked and jsdom unit tests do not count, so they appear only as the `(unit: ...)`
+pointer on an uncovered row. There is no real-surface suite yet, so every row is uncovered.
 
-**XmlUtil Tests (33 tests)**
-- XML escaping (special characters, entities)
-- XXE attack prevention
-- Billion Laughs attack prevention
-- Malformed XML handling
-- Empty/null input handling
+| Action | Surface | Test | Suite |
+|---|---|---|---|
+| GET /data/camera-driver/snapshot | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/SnapshotHandlerTest.java) |  |
+| GET /data/camera-driver/stream | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/StreamHandlerTest.java) |  |
+| POST /data/camera-driver/webrtc | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/WebRtcHandlerTest.java) |  |
+| GET /data/camera-driver/devices | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DeviceApiHandlerTest.java) |  |
+| GET /data/camera-driver/device/:name/status | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DeviceApiHandlerTest.java) |  |
+| GET /data/camera-driver/connection-browser | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PageHandlerTest.java) |  |
+| GET /data/camera-driver/health | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DiagnosticsHandlerTest.java) |  |
+| GET /data/camera-driver/diagnostics | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DiagnosticsHandlerTest.java) |  |
+| GET /data/camera-driver/player | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PageHandlerTest.java) |  |
+| GET /data/camera-driver/auth-status (no authentication) | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DiagnosticsHandlerTest.java) |  |
+| GET /data/camera-driver/logs/gateway | Gateway REST | uncovered |  |
+| GET /data/camera-driver/mse-player.js (no authentication) | Gateway REST | uncovered |  |
+| POST /data/camera-driver/ptz/move | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PtzHandlerTest.java) |  |
+| POST /data/camera-driver/ptz/stop | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PtzHandlerTest.java) |  |
+| GET /data/camera-driver/ptz/status | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PtzHandlerTest.java) |  |
+| GET /data/camera-driver/metrics | Gateway REST | uncovered |  |
+| Request rate limit (600 per minute per IP, 429 over it) | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/RateLimiterTest.java) |  |
+| Sidebar: open Dashboard, Cameras, Live View, Diagnostics | Web page | uncovered |  |
+| Sidebar: remembers the last view after a page reload | Web page | uncovered |  |
+| Sidebar: collapse and expand (button and Ctrl+B) | Web page | uncovered |  |
+| Sidebar: Open dedicated full-page view | Web page | uncovered |  |
+| Status bar: CPU, heap, go2rtc, snapshot and stream counters | Web page | uncovered |  |
+| Dashboard: Refresh Devices | Web page | uncovered |  |
+| Dashboard: View Cameras | Web page | uncovered |  |
+| Dashboard: Open Live View | Web page | uncovered |  |
+| Dashboard: device cards, per-camera metrics table and memory figures | Web page | uncovered |  |
+| Cameras: Refresh and Retry after a load error | Web page | uncovered |  |
+| Cameras: Select device | Web page | uncovered |  |
+| Cameras: View snapshot (new tab) for a profile | Web page | uncovered |  |
+| Cameras: Start live stream for a profile (inline stream) | Web page | uncovered |  |
+| Cameras: Copy stream URI | Web page | uncovered |  |
+| Inline stream: Close | Web page | uncovered |  |
+| Inline stream: Copy gateway URL and Copy direct URI | Web page | uncovered |  |
+| PTZ pad: pan left/right, tilt up/down, zoom in/out (hold to move, release to stop; mouse, touch, Enter/Space) | Web page | uncovered |  |
+| PTZ pad: Stop button | Web page | uncovered |  |
+| Live View: grid size select (1x1 to 4x4) | Web page | uncovered |  |
+| Live View: keys 1 to 4 change grid size | Web page | uncovered |  |
+| Live View: camera group select | Web page | uncovered |  |
+| Live View: Stream All | Web page | uncovered (unit: web-ui/src/components/LiveGridView.bulk.test.tsx) |  |
+| Live View: Stop All | Web page | uncovered (unit: web-ui/src/components/LiveGridView.bulk.test.tsx) |  |
+| Live View: Snapshot All | Web page | uncovered |  |
+| Live View: Manage Groups opens the group modal | Web page | uncovered |  |
+| Group modal: enter a name and Create (button and Enter key) | Web page | uncovered |  |
+| Group modal: Cancel | Web page | uncovered |  |
+| Live View cell: Select camera | Web page | uncovered (unit: web-ui/src/components/LiveGridView.bulk.test.tsx) |  |
+| Live View cell: Play or Stop stream | Web page | uncovered |  |
+| Live View cell: Snapshot | Web page | uncovered |  |
+| Live View: events panel | Web page | uncovered |  |
+| Diagnostics: Refresh | Web page | uncovered |  |
+| Diagnostics: log level filter (ALL, ERROR, WARN, INFO, DEBUG) | Web page | uncovered |  |
+| Diagnostics: Pause or resume live logs | Web page | uncovered |  |
+| Diagnostics: Auto-scroll toggle | Web page | uncovered |  |
+| Diagnostics: 5 second auto-refresh of resource and health panels | Web page | uncovered |  |
+| Connection Browser page (/connection-browser): loads the app, shows the sign-in prompt when unauthenticated | Web page | uncovered |  |
+| Stand-alone player page (/player): starts playback, Retry after an error | Web page | uncovered |  |
+| Device form: create a Camera device | Gateway config | uncovered |  |
+| Device form: edit a Camera device and save | Gateway config | uncovered |  |
+| Device form: Enabled on, device starts; off, device stops and its go2rtc stream is removed | Gateway config | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraDeviceTest.java) |  |
+| Device form: IP Address, Port, Username, Password, Connection Timeout | Gateway config | uncovered |  |
+| Device form: RTSP Stream toggle and RTSP URL override | Gateway config | uncovered |  |
+| Device form: MJPEG Stream toggle and MJPEG URL override | Gateway config | uncovered |  |
+| Device form: Snapshot toggle and Snapshot URL override | Gateway config | uncovered |  |
+| Device form: ONVIF / PTZ toggle (discovery, profiles, PTZ) | Gateway config | uncovered |  |
+| Device form: Use HTTPS | Gateway config | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/onvif/ONVIFClientTest.java) |  |
+| Device form: SSL/TLS Validation Mode offers Strict and Insecure only | Gateway config | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraConfigSslChoicesTest.java) |  |
+| Device form: a saved Trust First Use profile loads and validates as Strict | Gateway config | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraConfigSslChoicesTest.java) |  |
+| Device form: Poll Interval | Gateway config | uncovered |  |
+| Legacy device type (com.onvif.driver.Camera): existing profile loads and stays editable | Gateway config | uncovered |  |
+| CameraViewer prop deviceName: Name of the camera device | Perspective | uncovered |  |
+| CameraViewer prop mode: auto, webrtc, mse or snapshot transport | Perspective | uncovered (unit: web-ui/src/utils/CameraStreamEngine.test.ts) |  |
+| CameraViewer prop snapshotInterval: snapshot refresh interval (1000 to 60000 ms) | Perspective | uncovered (unit: web-ui/src/utils/CameraStreamEngine.test.ts) |  |
+| CameraViewer prop showOverlay: name and status overlay | Perspective | uncovered |  |
+| CameraViewer prop objectFit: contain, cover or fill | Perspective | uncovered |  |
+| CameraViewer prop showSaveButton: snapshot save button | Perspective | uncovered |  |
+| CameraViewer prop showPtzControls: PTZ controls | Perspective | uncovered |  |
+| CameraViewer: Save snapshot button | Perspective | uncovered |  |
+| CameraViewer: PTZ buttons (tilt, pan, zoom, stop) | Perspective | uncovered |  |
+| CameraGrid prop columns: 1 to 4 | Perspective | uncovered |  |
+| CameraGrid prop rows: 1 to 4 | Perspective | uncovered |  |
+| CameraGrid prop cameras: device names, left to right then top to bottom | Perspective | uncovered |  |
+| CameraGrid prop mode: transport for all cells | Perspective | uncovered |  |
+| CameraGrid prop snapshotInterval: snapshot refresh interval | Perspective | uncovered |  |
+| CameraGrid prop showOverlays: per-cell overlay | Perspective | uncovered |  |
+| CameraGrid prop showSaveButtons: per-cell save button | Perspective | uncovered |  |
+| CameraGrid prop gap: cell gap, 0 to 16 px | Perspective | uncovered |  |
+| CameraGrid: Save snapshot button on a cell | Perspective | uncovered |  |
+| Component delegate: camera-auth-request event returns a camera-auth-token event (token and ttlMs) | Perspective | uncovered |  |
+| Component delegate: token pushed at component startup | Perspective | uncovered |  |
+| Session token accepted by the REST routes (Perspective auth) | Perspective | uncovered |  |
+| OPC UA read: DeviceInfo (Manufacturer, Model, FirmwareVersion, SerialNumber, HardwareId) | OPC UA | uncovered |  |
+| OPC UA read: Services (Namespace, XAddr, Version per service) | OPC UA | uncovered |  |
+| OPC UA read: MediaProfiles (Token, Encoding, Width, Height, FrameRate, Bitrate, SnapshotUri, StreamUri, IgnitionSnapshotUrl, IgnitionStreamUrl) | OPC UA | uncovered |  |
+| OPC UA read: Status (ConnectionStatus, LastUpdate, IPAddress, Port, Protocol, Endpoint, PollingActive, ErrorMessage) | OPC UA | uncovered |  |
+| OPC UA read: PTZ (Pan, Tilt, Zoom, MoveStatus, LastUpdate) | OPC UA | uncovered |  |
+| OPC UA write: PTZ/SetPan, SetTilt, SetZoom move the camera | OPC UA | uncovered |  |
+| OPC UA read: StreamInfo for non-ONVIF devices (RtspUrl, SnapshotUrl, MjpegUrl, FrameRate, Ignition URLs, DeviceType) | OPC UA | uncovered |  |
+| ONVIF poller: periodic DeviceInfo/Status/PTZ update of the OPC UA nodes | Background job | uncovered |  |
+| ONVIF poller: stops and marks the device Error after repeated failures | Background job | uncovered |  |
+| go2rtc stream removed at device stop even when this instance never registered it | Background job | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraDeviceTest.java) |  |
+| Connection probe on device start (async, does not block the device) | Background job | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraProbeAsyncTest.java) |  |
 
-**ONVIFClient Tests (27 tests)**
-- SSL validation mode configuration
-- HTTP client configuration
-- Connection timeout handling
-- Device configuration validation
+## Suites
 
-## Manual Testing with Real Hardware
+| Suite | Command |
+|---|---|
+| gateway unit tests (not a real-surface suite) | `./gradlew test` |
+| web-ui unit tests (not a real-surface suite) | `cd web-ui && npm test` |
 
-### 1. Build the Module
-
-```bash
-cd /modules/ignition-module-camera-driver
-./gradlew clean build
-```
-
-Output: `build/CameraDriver-2.6.0.modl`
-
-### 2. Install in Ignition Gateway
-
-**Option A: Docker (Recommended)**
-```bash
-# Copy module to container
-docker cp build/CameraDriver-2.6.0.modl ignition-gateway:/usr/local/bin/ignition/user-lib/modules/
-
-# Restart gateway
-docker restart ignition-gateway
-
-# Check logs
-docker logs -f ignition-gateway
-```
-
-**Option B: Manual Install**
-1. Open Ignition Gateway (http://localhost:8088)
-2. Go to Config → System → Modules
-3. Click "Install or Upgrade a Module"
-4. Upload `CameraDriver-2.6.0.modl`
-5. Gateway will restart automatically
-
-### 3. Verify Installation
-
-After restart, check:
-1. Config → System → Modules
-2. Look for "Camera Driver" in the module list
-3. Status should be "Running"
-
-## Configuration
-
-### 1. Create Device Connection
-
-1. Go to Config → OPC UA → Device Connections
-2. Click "Create new Device..."
-3. Select **"ONVIF Camera"** or **"Generic Camera"** from device type dropdown
-4. Click "Next"
-
-### 2. Configure Connection Settings
-
-**General:**
-- Device Name: `Camera-01` (or descriptive name)
-- Enabled: ✅ Checked
-
-**Connection:**
-- IP Address: `192.0.2.10` (your ONVIF device IP)
-- Port: `80` (or `443` for HTTPS)
-- Username: `admin` (ONVIF username)
-- Password: `password123` (ONVIF password)
-- Use HTTPS: ☐ Unchecked (unless device requires HTTPS)
-- Connection Timeout: `10` seconds
-- SSL Validation Mode: `STRICT` (recommended), or `INSECURE` for self-signed certs
-
-**ONVIF:**
-- Auto-discover Services: ✅ Checked
-- Poll Interval: `5` seconds
-- Service Type: `Device Management`
-- Enable Streaming: ✅ Checked (for RTSP to MJPEG streaming)
-
-### 3. Save and Enable
-
-1. Click "Create New Device"
-2. Device will connect automatically
-3. Check status in the device list
-
-## Expected Behavior
-
-### Successful Connection
-
-**Gateway Logs:**
-```
-[INFO] Camera Driver module started successfully
-[INFO] Starting ONVIF device: Camera-01
-[INFO] Created ONVIF client for http://192.0.2.10:80/onvif/device_service
-[INFO] Testing connection to ONVIF device...
-[INFO] Connected to ONVIF device: Axis P1357 (FW: 9.80.1, SN: ACCC8E123456)
-[INFO] Discovering ONVIF services...
-[INFO] Discovered 5 ONVIF services
-[INFO] Building OPC-UA address space from ONVIF data
-[INFO] DeviceInfo address space created with 5 variables
-[INFO] Services address space created with 5 services
-[INFO] ConnectionStatus address space created
-[INFO] Address space built successfully
-[INFO] ONVIF device started successfully: Camera-01
-```
-
-**OPC-UA Structure:**
-```
-[Camera-01]/
-├── DeviceInfo/
-│   ├── Manufacturer = "Axis Communications"
-│   ├── Model = "P1357"
-│   ├── FirmwareVersion = "9.80.1"
-│   ├── SerialNumber = "ACCC8E123456"
-│   └── HardwareId = "..."
-├── Services/
-│   ├── Device/
-│   │   ├── Namespace = "http://www.onvif.org/ver10/device/wsdl"
-│   │   ├── XAddr = "http://192.0.2.10/onvif/device_service"
-│   │   └── Version = "2.5"
-│   ├── Media/
-│   ├── PTZ/
-│   ├── Imaging/
-│   └── Analytics/
-└── Status/
-    ├── ConnectionStatus = "Connected"
-    └── LastUpdate = 1699468800000
-```
-
-### Connection Failure
-
-**Gateway Logs:**
-```
-[ERROR] Error starting device: Camera-01
-[ERROR] Failed to connect to ONVIF device - connection test failed
-```
-
-**Possible Causes:**
-1. Incorrect IP address or port
-2. Device not ONVIF-compatible
-3. Wrong username/password
-4. Network firewall blocking connection
-5. Device requires HTTPS
-
-## Testing with OPC-UA Client
-
-### 1. Using Ignition Designer
-
-1. Open Designer
-2. Tools → OPC Connections → OPC Browser
-3. Expand: `Ignition OPC UA Server → [Camera-01]`
-4. You should see DeviceInfo, Services, and Status folders
-5. Values should be populated with real device data
-
-### 2. Using UaExpert (External Tool)
-
-1. Download UaExpert from Unified Automation
-2. Connect to `opc.tcp://localhost:62541`
-3. Browse to `Objects → DeviceSet → [Camera-01]`
-4. Drag nodes to Data Access View
-5. Verify values update
-
-## Troubleshooting
-
-### Issue: "Device type not available"
-- Module not installed correctly
-- Restart gateway and check module list
-
-### Issue: "Connection timeout"
-- Check IP address and port
-- Verify device is on same network
-- Try ping: `docker exec ignition-gateway ping 192.0.2.10`
-- Check firewall rules
-
-### Issue: "Authentication failed"
-- Verify username and password
-- Check device admin interface
-- Some devices require specific user roles
-
-### Issue: "No services discovered"
-- Uncheck "Auto-discover Services"
-- Verify device is ONVIF-compliant
-- Check ONVIF service URL manually
-
-### Issue: "Empty values in OPC-UA"
-- Check gateway logs for parsing errors
-- Verify device returns valid SOAP responses
-- Enable debug logging
-
-## Debug Mode
-
-To enable debug logging:
-
-1. Go to Config → System → Console/Logging
-2. Add logger: `com.gaskony.camera`
-3. Set level to: `DEBUG`
-4. Check wrapper.log for detailed SOAP messages
-
-## Test Devices
-
-### Real ONVIF Devices
-- Axis cameras (most models)
-- Hikvision cameras
-- Dahua cameras
-- Bosch cameras
-- Any ONVIF Profile S/T compliant device
-
-### ONVIF Simulators
-- **ONVIF Device Manager** - Has built-in test server
-- **ONVIF Device Tool** - Official test tool
-- **Happy Time ONVIF Server Simulator**
-
-### Docker ONVIF Simulator (Free)
-```bash
-docker run -d -p 8080:8080 --name onvif-sim marcoraddatz/onvif-simulator
-```
-
-## Testing Streaming Features
-
-### Test MJPEG Streaming (Authenticated)
-```bash
-# Access streaming endpoint (requires Ignition login)
-http://localhost:8088/system/onvif/stream/Camera-01
-
-# Access snapshot endpoint (requires Ignition login)
-http://localhost:8088/system/onvif/snapshot/Camera-01
-```
-
-Note: These endpoints require authentication. Use your Ignition gateway credentials.
-
-## Next Steps (Future Enhancements)
-
-### Advanced Features
-- [ ] Event subscription (motion detection, tampering alerts)
-- [ ] ONVIF Profile G support (recording search and playback)
-- [ ] Comprehensive automated test suite
-
-## Support
-
-For issues or questions:
-1. Check gateway logs in `wrapper.log`
-2. Review SKILLS.md for common pitfalls
-3. Check PLAN.md for implementation roadmap
-4. File issues on GitHub (when repository is public)
-
----
-
-**Current Status:** Production Ready - Multi-Protocol Camera Driver
-**Build:** CameraDriver-2.6.0.modl
-**Last Updated:** 2026-02-10
+No suite is named in the inventory above because no row is covered by a real-surface test.

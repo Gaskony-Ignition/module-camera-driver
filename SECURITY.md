@@ -125,7 +125,7 @@ SSL/TLS certificate validation is **configurable** per device:
 ```
 Validation Modes:
 - STRICT: Full certificate validation (production recommended)
-- TRUST_FIRST_USE: Accept and pin self-signed on first connection (NOT IMPLEMENTED — selecting it raises IllegalArgumentException)
+- TRUST_FIRST_USE: not offered in the device form (pinning was never implemented); a profile saved with it still loads and is validated as STRICT
 - INSECURE: Accept any certificate (development only)
 ```
 

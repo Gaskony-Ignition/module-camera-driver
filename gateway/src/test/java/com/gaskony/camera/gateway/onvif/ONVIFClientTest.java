@@ -473,7 +473,7 @@ class ONVIFClientTest {
             SslValidationMode.INSECURE
         );
 
-        // TRUST_FIRST_USE mode - Pin certificate on first connection (planned)
+        // TRUST_FIRST_USE: saved profiles only; the client treats it as STRICT
         ONVIFClient tfuClient = new ONVIFClient(
             "192.168.1.100",
             443,

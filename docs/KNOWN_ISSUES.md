@@ -1,42 +1,15 @@
+# Known issues
 
-## Disabling a camera device does not stop go2rtc pulling from it
+No open issues recorded.
 
-**Found 08/08/2026** while capturing README screenshots.
+## Resolved
 
-`FrontPTZ` was disabled through Connections → Devices (confirmed
-`ENABLED=false`, and the module's own extension-point registry correctly
-dropped it from the device counts). go2rtc nonetheless kept its stream
-registered and its producer active — `GET /api/streams` still listed
-`FrontPTZ`, and Diagnostics reported "Registered 3, Active Producers 3". The
-camera was still being connected to and pulled from after the operator had
-disabled it in Ignition.
+### Disabling a camera did not always remove its go2rtc stream (fixed in 3.3.4)
 
-**Why.** `CameraDevice.onShutdown()` does call `go2RtcManager.removeStream()`,
-but it is gated on an instance flag:
-
-```java
-if (go2RtcStreamRegistered && go2RtcManager != null) {   // CameraDevice.java ~951
-    go2RtcManager.removeStream(context.getName());
-    go2RtcStreamRegistered = false;
-}
-```
-
-`go2RtcStreamRegistered` is per-`CameraDevice`-instance state, set only when
-*this* instance's `addStream()` succeeded (~line 311). Any path that leaves the
-go2rtc stream alive while the flag is false — a device object recreated after a
-module reload, an `addStream` that registered server-side but returned false,
-a prior instance shut down uncleanly — orphans the stream permanently. Nothing
-reconciles go2rtc's registry against the configured devices afterwards.
-
-**Why it matters beyond tidiness.** go2rtc holds the camera's credentials in
-the producer URL, so an orphaned stream is a live authenticated connection to a
-camera the operator believes is disabled. It also means "disabled" does not
-stop recording/streaming load, and the module's own status page will disagree
-with go2rtc about what is running.
-
-**Fix**: do not gate removal on the flag — always ask go2rtc to remove the
-stream by name on shutdown and treat "not found" as success. Better, add a
-reconcile pass on module startup that deletes any go2rtc stream with no
-corresponding enabled device.
-
-**Workaround**: `DELETE /api/streams?name=<device>` against go2rtc directly.
+`CameraDevice.onShutdown()` removed the go2rtc stream only when that instance's
+`go2RtcStreamRegistered` flag was true. `addStream()` can register the stream in go2rtc and still
+return false (for example a timeout reading the reply), and a recreated `CameraDevice` starts with
+the flag false, so the stream, with the camera credentials in its producer URL, kept pulling from a
+disabled camera. Shutdown now asks go2rtc to remove the stream by name whenever a manager exists
+(an unknown name is only logged at debug). A startup reconcile that deletes go2rtc streams with no
+enabled device was not added.

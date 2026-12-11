@@ -3,6 +3,7 @@ package com.gaskony.camera.gateway.device;
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.DefaultValue;
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.Description;
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.FormCategory;
+import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.FormChoices;
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.FormField;
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.Label;
 import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.Required;
@@ -123,6 +124,15 @@ public record CameraConfig(General general, Connection connection, Streams strea
         @Label("SSL/TLS Validation Mode")
         @FormField(FormFieldType.SELECT)
         @Description("Certificate validation mode for HTTPS connections (STRICT recommended for production)")
+        // ids are the enum's toString() values: that is what the schema's "enum" holds
+        // and so what the form already stores, so existing saved values are unchanged.
+        @FormChoices(
+            ids = {
+                "Strict - Full certificate validation (production)",
+                "Insecure - Accept any certificate (development only)"},
+            labels = {
+                "Strict - Full certificate validation (production)",
+                "Insecure - Accept any certificate (development only)"})
         @DefaultValue("STRICT")
         SslValidationMode sslValidationMode,
 
@@ -136,6 +146,10 @@ public record CameraConfig(General general, Connection connection, Streams strea
 
     /**
      * SSL/TLS certificate validation modes.
+     *
+     * TRUST_FIRST_USE is not offered in the form (see the {@code @FormChoices} on
+     * {@code sslValidationMode}) because pinning was never implemented. The constant
+     * stays so profiles saved with it still deserialise; ONVIFClient treats it as STRICT.
      */
     public enum SslValidationMode {
         STRICT("strict", "Strict - Full certificate validation (production)"),

@@ -5,6 +5,36 @@ All notable changes to the Ignition Camera Driver module will be documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.4] - 2026-12-11
+
+**Type:** PATCH — SSL option removal, go2rtc cleanup fix, tests and docs
+
+### Fixed
+
+- **Disabling a camera could leave its go2rtc stream running.** `CameraDevice.onShutdown()` removed
+  the stream only if that instance's `go2RtcStreamRegistered` flag was true, which is false for a
+  recreated device or after an `addStream` call that registered server-side but returned false. The
+  stream, with the camera credentials in its producer URL, then kept pulling from a disabled camera.
+  Shutdown now removes the stream by name whenever go2rtc is present.
+
+### Changed
+
+- **"Trust First Use" is no longer offered in the SSL/TLS Validation Mode list.** Pinning was never
+  implemented and the option silently behaved as Strict. The form offers Strict and Insecure only.
+  A saved profile that holds `TRUST_FIRST_USE` still loads and is validated as Strict (a warning is
+  logged), so no device needs re-saving.
+- README endpoint section: `/auth-status` and `/mse-player.js` need no authentication, the other
+  routes do; the missing routes (`/player`, `/auth-status`, `/mse-player.js`, `/diagnostics`,
+  `/logs/gateway`) are in the table. SECURITY.md no longer claims selecting `TRUST_FIRST_USE` throws.
+- `docs/TESTING.md` replaced: an action inventory (every action marked uncovered, as no
+  real-surface test exists yet) and the suite commands; the stale v2.1.0 guide is gone.
+  `docs/KNOWN_ISSUES.md` records the go2rtc issue above as resolved.
+
+### Added
+
+- Unit tests for `PtzHandler` (authentication, input rejection, values reaching the ONVIF client),
+  for the SSL option list and `TRUST_FIRST_USE` handling, and for go2rtc removal on shutdown.
+
 ## [3.3.3] - 2026-11-25
 
 **Type:** PATCH — dependency upgrade (latest stable), plus a stream-slot fix
