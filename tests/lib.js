@@ -121,8 +121,7 @@ async function editDevice(pg, name, over) {
   const row = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
   await row.waitFor({ timeout: 30000 });
   await row.locator('button[aria-label=show-more-button]').click();
-  await pg.locator('[role=menu]').waitFor();
-  await pg.waitForTimeout(300);
+  await pg.locator('[role=menu] li .menu-item-copy').first().waitFor({ state: 'visible' });
   await pg.locator('[role=menu] li[data-label=Edit] .menu-item-copy').click({ force: true });
   await pg.locator('#ip-address-input').waitFor({ timeout: 30000 });
   const ids = { ip: 'ip-address-input', port: 'port-input', user: 'username-input', timeout: 'timeout-input',
@@ -157,8 +156,7 @@ async function shownTls(pg, name) {
   const row = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
   await row.waitFor({ timeout: 30000 });
   await row.locator('button[aria-label=show-more-button]').click();
-  await pg.locator('[role=menu]').waitFor();
-  await pg.waitForTimeout(300);
+  await pg.locator('[role=menu] li .menu-item-copy').first().waitFor({ state: 'visible' });
   await pg.locator('[role=menu] li[data-label=Edit] .menu-item-copy').click({ force: true });
   const shown = (await pg.locator('#ssl-validation-mode-input').innerText()).trim();
   await pg.getByRole('button', { name: 'Cancel' }).last().click();
@@ -177,13 +175,14 @@ async function listedStatus(pg, name) {
 async function deleteDevice(pg, name) {
   await openDevices(pg);
   const row = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
-  await sleep(1500); // the grid fills in after the page's own fetch
+  // The grid fills in after the page's own fetch: wait until it shows either rows or its
+  // empty-state message, then the device is either listed or not there to delete.
+  await pg.locator('div.ia-data-grid-row[data-row-id], :text("No Devices Configured")').first().waitFor({ timeout: 30000 });
   if (!(await row.count())) return;
   await row.locator('button[aria-label=show-more-button]').click();
   // The grid re-renders as device statuses change, which keeps the menu "unstable" for
   // Playwright; the menu item itself is fixed once its popover has opened.
-  await pg.locator('[role=menu]').waitFor();
-  await pg.waitForTimeout(300);
+  await pg.locator('[role=menu] li .menu-item-copy').first().waitFor({ state: 'visible' });
   await pg.locator('[role=menu] li[data-label=Delete] .menu-item-copy').click({ force: true });
   await pg.locator('.MuiModal-root').getByRole('button', { name: 'Delete', exact: true }).click();
   await row.waitFor({ state: 'detached', timeout: 30000 });
