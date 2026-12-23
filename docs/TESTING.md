@@ -130,6 +130,10 @@ real result. "uncovered" rows say why.
 | PTZ pad hidden for a camera without PTZ | perspective: "PTZ pad is not shown for a camera without PTZ ..." |
 | Save snapshot (with and without the overlay); `showSaveButton` false hides it | perspective: "Save snapshot: ..." |
 | Camera in error: `error` output, `onError`, Retry | perspective: "a camera in error: ..." |
+| Browser rewrites `deviceName` / `showPtzControls`: no token for the new camera or PTZ | perspective: "a camera named by the browser gets no token ..." |
+| A component that leaves the page (in-session navigation) stops asking for tokens | perspective: "a camera component that has left the page stops asking for tokens" (request pace scaled to 1/20 for the test) |
+| Gateway silent past the retry cap (token replies dropped on the websocket), then back: the viewer plays again with no reload | perspective: "after a long silence from the gateway the viewer plays again by itself, no reload" (pace scaled to 1/20) |
+| Token request pace: first retry 2 s, doubling to 15 s, then every 45 s after 8 unanswered; explicit request resets; dispose stops; remount restarts | unit only (web-ui/src/perspective/cameraAuth.test.ts), which also pins the production timings |
 | PTZ failure shown in the viewer | uncovered |
 | `mode`, `snapshotInterval`, `objectFit` props | `mode=snapshot`/`auto` and `snapshotInterval` are used by the cases above; `objectFit` uncovered |
 | Camera Grid: cells stream; a cell's save button | perspective: "Camera Grid: ..." |

@@ -16,6 +16,26 @@ const EVENT_REQUEST = 'camera-auth-request';
 const EVENT_TOKEN = 'camera-auth-token';
 const DEFAULT_TTL_MS = 120000;
 
+/**
+ * Production pace of the token requests (documented in CHANGELOG 4.0.0): first retry after
+ * 2 s, doubling to 15 s; after 8 unanswered, every 45 s; refresh at 80 % of the token's life.
+ */
+export const TOKEN_TIMINGS = { firstRetryMs: 2000, maxRetryMs: 15000, maxUnanswered: 8, steadyMs: 45000, refreshShare: 0.8 };
+
+/**
+ * Test-only speed-up: the real-gateway suite sets localStorage 'camdrv.testTimingScale' (for
+ * example 0.05) so its waits take seconds. It changes only how often this page asks for a
+ * token; what the gateway grants, and for how long, is decided on the gateway.
+ */
+function timingScale(): number {
+    try {
+        const v = Number(window.localStorage.getItem('camdrv.testTimingScale'));
+        return v > 0 && v < 1 ? v : 1;
+    } catch {
+        return 1;
+    }
+}
+
 export interface TokenState {
     token: string | null;
     /** Why the gateway issued no token (for example, the session is not signed in). */
@@ -73,13 +93,14 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
     private refreshTimer: number | null = null;
 
     /** Delay before asking again when no reply has come; doubles to at most 15 s. */
-    private retryMs = 2000;
+    private retryMs = TOKEN_TIMINGS.firstRetryMs;
+    private readonly scale = timingScale();
     /** Requests sent since the last reply; after MAX_UNANSWERED the pace drops to STEADY_MS. */
     private unanswered = 0;
     private disposed = false;
-    static readonly MAX_UNANSWERED = 8;
+    static readonly MAX_UNANSWERED = TOKEN_TIMINGS.maxUnanswered;
     /** While the gateway stays silent (restart, network gone), ask this often, for good. */
-    static readonly STEADY_MS = 45000;
+    static readonly STEADY_MS = TOKEN_TIMINGS.steadyMs;
 
     constructor(componentStore: ComponentStore) {
         super(componentStore);
@@ -96,7 +117,7 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
         // disposed delegate; the timers below never do.
         this.disposed = false;
         this.unanswered = 0;
-        this.retryMs = 2000;
+        this.retryMs = TOKEN_TIMINGS.firstRetryMs;
         this.send();
     }
 
@@ -116,7 +137,7 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
             return;
         }
         this.schedule(this.retryMs);
-        this.retryMs = Math.min(this.retryMs * 2, 15000);
+        this.retryMs = Math.min(this.retryMs * 2, TOKEN_TIMINGS.maxRetryMs);
     }
 
     /** The component is gone from the page: stop refreshing and retrying. */
@@ -137,12 +158,12 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
         if (eventName !== EVENT_TOKEN || !eventObject) {
             return;
         }
-        this.retryMs = 2000;
+        this.retryMs = TOKEN_TIMINGS.firstRetryMs;
         this.unanswered = 0;
         if (typeof eventObject.token === 'string') {
             this.holder.set({ token: eventObject.token, error: null });
             const ttlMs = typeof eventObject.ttlMs === 'number' ? eventObject.ttlMs : DEFAULT_TTL_MS;
-            this.schedule(Math.max(5000, ttlMs * 0.8));
+            this.schedule(Math.max(5000, ttlMs * TOKEN_TIMINGS.refreshShare));
         } else if (typeof eventObject.error === 'string') {
             this.holder.set({ token: null, error: eventObject.error });
             // Sign-in can happen later in the same session: ask again from time to time.
@@ -153,7 +174,8 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
     private schedule(ms: number): void {
         this.clearTimer();
         if (this.disposed) return;
-        this.refreshTimer = window.setTimeout(() => this.send(), ms);
+        // Every delay passes through here, so the test scale applies to all of them.
+        this.refreshTimer = window.setTimeout(() => this.send(), ms * this.scale);
     }
 }
 

@@ -15,9 +15,13 @@ async function create(name, over) {
   await t.createDevice(admin.page, name, over);
 }
 // A fresh browser context (its own Perspective session) on a case page.
-async function open(name, { signIn = true, gate = null } = {}) {
+// FAST: the components' token-request pace at 1/20 (cameraAuth.ts timingScale), so checks
+// that wait out a refresh or an outage take seconds. Production timings: Vitest.
+const FAST = 0.05;
+async function open(name, { signIn = true, gate = null, fast = false } = {}) {
   const b = await t.getBrowser();
   const ctx = await b.newContext({ viewport: t.VIEWPORT, acceptDownloads: true });
+  if (fast) await ctx.addInitScript((v) => window.localStorage.setItem('camdrv.testTimingScale', String(v)), FAST);
   const page = await ctx.newPage();
   if (gate) {
     // Sits on the Perspective websocket and drops the gateway's token replies while
@@ -249,14 +253,14 @@ test('Camera Grid: both cells stream, each cell saves its own snapshot', async (
 });
 
 test('a camera component that has left the page stops asking for tokens', async () => {
-  const { page, ctx, authRequests } = await open('viewer');
+  const { page, ctx, authRequests } = await open('viewer', { fast: true });
   await waitOut(page, 'Status', /^streaming$/, 90000);
   assert.ok(authRequests.length >= 1, 'no token request seen on the websocket (the check would prove nothing)');
   await page.getByRole('button', { name: 'Leave page' }).click();
   await page.getByText('No camera here').waitFor({ timeout: 30000 });
   const left = Date.now() + 1000; // a request already on its way may still go out
-  // Long enough to pass the refresh a token schedules at 80 % of its 120 s life.
-  await page.waitForTimeout(110000);
+  // Twice the refresh a token schedules at 80 % of its 120 s life (96 s, scaled to 4.8 s).
+  await page.waitForTimeout(2 * 96000 * FAST);
   const after = authRequests.filter((ts) => ts > left);
   assert.strictEqual(after.length, 0, `${after.length} token request(s) after the viewer left the page`);
   await ctx.close();
@@ -264,16 +268,17 @@ test('a camera component that has left the page stops asking for tokens', async 
 
 test('after a long silence from the gateway the viewer plays again by itself, no reload', async () => {
   const gate = { drop: false, dropped: 0 };
-  const { page, ctx } = await open('viewerNoPtzProp', { gate });
+  const { page, ctx } = await open('viewerNoPtzProp', { gate, fast: true });
   await waitOut(page, 'Status', /^streaming$/, 90000);
   const loads = [];
   page.on('load', () => loads.push(Date.now()));
-  // 200 s without a token reply: past the token's refresh (at most 96 s in) plus the eight
-  // quick retries after it, so the steady slow retry is what has to bring it back.
+  // 200 s (scaled) without a token reply: past the token's refresh (at most 96 s in) plus the
+  // eight quick retries after it, so the steady slow retry is what has to bring it back.
+  const outage = 200000 * FAST;
   gate.drop = true;
   const silentFrom = Date.now();
-  await waitOut(page, 'Status', /^error$/, 200000);
-  await page.waitForTimeout(Math.max(0, 200000 - (Date.now() - silentFrom)));
+  await waitOut(page, 'Status', /^error$/, outage + 30000);
+  await page.waitForTimeout(Math.max(0, outage - (Date.now() - silentFrom)));
   assert.ok(gate.dropped >= 8, `only ${gate.dropped} token replies dropped (the cap was not reached)`);
   gate.drop = false;
   await waitOut(page, 'Status', /^streaming$/, 90000);

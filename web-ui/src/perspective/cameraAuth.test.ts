@@ -12,9 +12,25 @@ vi.mock('@inductiveautomation/perspective-client', () => ({
     },
 }));
 
-import { CameraAuthDelegate } from './cameraAuth';
+import { CameraAuthDelegate, TOKEN_TIMINGS } from './cameraAuth';
 
 const asks = () => sent.filter((n) => n === 'camera-auth-request').length;
+
+describe('CameraAuthDelegate production timings', () => {
+    it('are the documented ones, and no test scale is in force without the flag', () => {
+        expect(TOKEN_TIMINGS).toEqual({ firstRetryMs: 2000, maxRetryMs: 15000, maxUnanswered: 8, steadyMs: 45000, refreshShare: 0.8 });
+        expect(window.localStorage.getItem('camdrv.testTimingScale')).toBeNull();
+        vi.useFakeTimers();
+        sent.length = 0;
+        const d = new CameraAuthDelegate({});
+        vi.advanceTimersByTime(1999);
+        expect(sent.length).toBe(1);
+        vi.advanceTimersByTime(1);
+        expect(sent.length).toBe(2); // the first retry at 2 s, unscaled
+        d.dispose();
+        vi.useRealTimers();
+    });
+});
 
 describe('CameraAuthDelegate token requests', () => {
     beforeEach(() => {
