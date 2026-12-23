@@ -11,6 +11,7 @@ import com.inductiveautomation.perspective.gateway.api.ComponentModelDelegate;
 import com.inductiveautomation.perspective.gateway.api.Session;
 import com.inductiveautomation.perspective.gateway.api.WebAuthStatus;
 import com.inductiveautomation.perspective.gateway.messages.EventFiredMsg;
+import com.inductiveautomation.perspective.gateway.model.DesignerComponentModel;
 import com.inductiveautomation.perspective.gateway.property.PropertyTree;
 
 import java.util.LinkedHashSet;
@@ -60,6 +61,11 @@ public class CameraComponentDelegate extends ComponentModelDelegate {
         PropertyTree props = component.getPropertyTreeOf(PropertyType.props);
         for (String key : SCOPE_PROPS) {
             scopeWatches.add(props.subscribe(key, java.util.Set.of(Origin.Browser), event -> {
+                if (inDesigner()) {
+                    // The Designer's Property Editor: the view's designer chose this camera, and
+                    // the component asks for a token for it as it does after a binding change.
+                    return;
+                }
                 scopeWrittenByBrowser = true;
                 SessionTokenStore.revokeOwner(this);
                 log.warnf("Camera token refused for %s: the browser wrote props.%s",
@@ -120,6 +126,19 @@ public class CameraComponentDelegate extends ComponentModelDelegate {
         } catch (Exception e) {
             log.warn("Failed to issue camera session token", e);
         }
+    }
+
+    /**
+     * Whether this component is in a Designer. A property typed into the Designer's Property
+     * Editor reaches the gateway with {@code Origin.Browser}, exactly as a write from a running
+     * session's browser does (measured on 8.3.10). What differs is the model: in a Designer the
+     * component is a {@link DesignerComponentModel} (in a {@code PerspectiveDesignSession}), in a
+     * running session a plain {@code ComponentModel} (in a {@code PerspectiveProjectSession}).
+     * Only a Designer signed in to the gateway gets design models, and its user can change the
+     * saved view anyway, so trusting its writes gives a browser nothing.
+     */
+    private boolean inDesigner() {
+        return component instanceof DesignerComponentModel;
     }
 
     private static boolean isSignedIn(Session session) {

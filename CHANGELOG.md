@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Error Prone annotations) jars that only the store used.
 - A Perspective component whose camera or PTZ property is written by the browser itself (not
   by the view, a binding or a script) gets no further token, and its earlier one is revoked.
+  A camera or PTZ setting typed into the Designer's Property Editor is the view's own: the
+  Designer shows that camera, and the view saves without an error written into it.
 
 ### Changed
 
