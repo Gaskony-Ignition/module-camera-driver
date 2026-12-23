@@ -273,4 +273,4 @@ async function withRig(fn) {
   }
 }
 
-module.exports = { withRig, sh, docker, REPO, GW_NAME, NET, PY_IMAGE, HOME, AS_CALLER, certFingerprint };
+module.exports = { withRig, sh, docker, REPO, GW_NAME, NET, PY_IMAGE, HOME, AS_CALLER, certFingerprint, findModl, isSigned, commission };
