@@ -3,6 +3,7 @@ import { Square, Copy } from 'lucide-react'
 import { CameraStreamEngine, transportLabel, type CameraTransport } from '../utils/CameraStreamEngine'
 import { API_ENDPOINTS } from '../constants/api'
 import PtzPad from './PtzPad'
+import { copyText } from '../utils/copyText'
 import './InlineStream.css'
 
 interface InlineStreamProps {
@@ -68,9 +69,7 @@ function InlineStream({ device, profileUri, snapshotUri, onClose, hasPTZ }: Inli
   }, [device, profileUri])
 
   const copyUri = useCallback((uri: string) => {
-    navigator.clipboard.writeText(uri).catch(() => {
-      // Clipboard write failed — silently ignore
-    })
+    copyText(uri)
   }, [])
 
   const gatewayUrl = profileUri

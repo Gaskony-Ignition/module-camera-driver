@@ -1,43 +1,28 @@
 package com.gaskony.camera.gateway.onvif;
 
+import com.gaskony.camera.gateway.util.CameraHttp;
+import com.gaskony.camera.gateway.util.CredentialUtil;
 import com.gaskony.camera.gateway.device.CameraConfig.SslValidationMode;
 import com.gaskony.camera.gateway.onvif.util.XmlUtil;
-import org.apache.hc.client5.http.auth.AuthScope;
-import org.apache.hc.client5.http.auth.CredentialsStore;
-import org.apache.hc.client5.http.auth.UsernamePasswordCredentials;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
-import org.apache.hc.client5.http.config.ConnectionConfig;
-import org.apache.hc.client5.http.config.RequestConfig;
-import org.apache.hc.client5.http.impl.auth.BasicCredentialsProvider;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
-import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
-import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
-import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
-import org.apache.hc.client5.http.ssl.HttpsSupport;
-import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.ParseException;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.io.entity.StringEntity;
-import org.apache.hc.core5.ssl.SSLContextBuilder;
-import org.apache.hc.core5.ssl.TrustStrategy;
-import org.apache.hc.core5.util.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
-import javax.net.ssl.HostnameVerifier;
-import javax.net.ssl.SSLContext;
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -46,6 +31,9 @@ import java.util.List;
  * Implements SOAP-based communication with WS-UsernameToken authentication.
  */
 public class ONVIFClient implements Closeable {
+
+    /** ContinuousMove timeout (xs:duration). See continuousMove(). */
+    static final String CONTINUOUS_MOVE_TIMEOUT = "PT5S";
 
     private static final Logger logger = LoggerFactory.getLogger(ONVIFClient.class);
 
@@ -90,100 +78,16 @@ public class ONVIFClient implements Closeable {
         this.sslValidationMode = sslValidationMode == null || sslValidationMode == SslValidationMode.TRUST_FIRST_USE
             ? SslValidationMode.STRICT : sslValidationMode;
 
-        // Configure HTTP client.
-        // HttpClient 5 splits what HttpClient 4's RequestConfig.setConnectTimeout()
-        // used to cover: the connect-timeout and socket (data-wait) timeout now live
-        // on the connection manager's ConnectionConfig, while RequestConfig itself
-        // only carries the connection-lease wait (connectionRequestTimeout) and the
-        // response-wait (responseTimeout, HttpClient 4's old socketTimeout). Every
-        // one of the three original timeouts is preserved at the same duration.
-        Timeout timeoutDuration = Timeout.ofMilliseconds(this.timeout);
-
-        RequestConfig requestConfig = RequestConfig.custom()
-            .setConnectionRequestTimeout(timeoutDuration)
-            .setResponseTimeout(timeoutDuration)
-            .setRedirectsEnabled(true)  // CRITICAL: Follow HTTP -> HTTPS redirects
-            .setMaxRedirects(5)
-            .build();
-
-        ConnectionConfig connectionConfig = ConnectionConfig.custom()
-            .setConnectTimeout(timeoutDuration)
-            .setSocketTimeout(timeoutDuration)
-            .build();
-
-        PoolingHttpClientConnectionManagerBuilder connectionManagerBuilder =
-            PoolingHttpClientConnectionManagerBuilder.create()
-                .setDefaultConnectionConfig(connectionConfig);
-
-        // Configure SSL/TLS based on validation mode. In HttpClient 5, custom TLS
-        // (context + hostname verification policy) is applied to the connection
-        // manager as a TlsSocketStrategy rather than to the client builder directly.
-        try {
-            SSLContext sslContext = createSSLContext(this.sslValidationMode);
-            HostnameVerifier hostnameVerifier = this.sslValidationMode == SslValidationMode.STRICT
-                ? HttpsSupport.getDefaultHostnameVerifier()
-                : NoopHostnameVerifier.INSTANCE;
-            connectionManagerBuilder.setTlsSocketStrategy(
-                new DefaultClientTlsStrategy(sslContext, hostnameVerifier));
-            logger.info("SSL configured with {} mode (device uses {})",
-                this.sslValidationMode, useHttps ? "HTTPS" : "HTTP");
-        } catch (Exception e) {
-            logger.warn("Failed to configure SSL context: {}", e.getMessage());
-            logger.warn("HTTPS connections may fail with certificate errors");
+        if (this.sslValidationMode == SslValidationMode.INSECURE) {
+            logger.warn("ONVIFClient configured with INSECURE SSL validation for {} — accepting any "
+                + "certificate. Do NOT use in production; switch to STRICT.", deviceUrl);
         }
-
-        HttpClientBuilder clientBuilder = HttpClientBuilder.create()
-            .setConnectionManager(connectionManagerBuilder.build())
-            .setDefaultRequestConfig(requestConfig);
-
-        // Configure HTTP authentication for snapshot URLs
-        CredentialsStore credentialsProvider = new BasicCredentialsProvider();
-        credentialsProvider.setCredentials(
-            new AuthScope(null, -1),
-            new UsernamePasswordCredentials(username, password != null ? password.toCharArray() : new char[0])
-        );
-        clientBuilder.setDefaultCredentialsProvider(credentialsProvider);
-
-        this.httpClient = clientBuilder.build();
+        // Credentials go only to the configured host: a snapshot URI the camera reports on
+        // another host gets no password (see CameraHttp).
+        this.httpClient = CameraHttp.build(this.sslValidationMode, this.timeout, username, password,
+            CameraHttp.authHosts(host), true);
 
         logger.info("Created ONVIF client for {}", this.deviceUrl);
-    }
-
-    /**
-     * Creates SSL context based on the configured validation mode.
-     *
-     * @param mode SSL validation mode
-     * @return Configured SSL context
-     * @throws Exception if SSL context creation fails
-     */
-    private SSLContext createSSLContext(SslValidationMode mode) throws Exception {
-        // SECURITY (C5 — /modules/.review/FINAL_REVIEW.md §4): the default for any
-        // unknown / unset mode is now STRICT. INSECURE must be requested explicitly
-        // by the operator via the device-config form; every poll cycle additionally
-        // emits a WARN while INSECURE is active (see ONVIFPoller.poll()).
-        if (mode == null) {
-            mode = SslValidationMode.STRICT;
-        }
-        switch (mode) {
-            case INSECURE:
-                // Explicit opt-in: accept all certificates. Deployment-time decision only —
-                // intended for self-signed cameras on isolated networks.
-                logger.warn(
-                    "ONVIFClient configured with INSECURE SSL validation for {} — "
-                        + "accepting any certificate. Do NOT use in production; switch to STRICT.",
-                    deviceUrl);
-                TrustStrategy acceptingTrustStrategy = (X509Certificate[] chain, String authType) -> true;
-                return SSLContextBuilder.create()
-                    .loadTrustMaterial(null, acceptingTrustStrategy)
-                    .build();
-
-            case STRICT:
-            default:
-                // SECURE DEFAULT — full certificate-chain and hostname validation against
-                // the JVM's system trust store. Any unknown enum value also lands here.
-                logger.info("Using STRICT SSL validation - full certificate validation");
-                return SSLContext.getDefault();
-        }
     }
 
     /**
@@ -248,10 +152,10 @@ public class ONVIFClient implements Closeable {
             String serviceName = service.getServiceName().toLowerCase();
             if (serviceName.contains("media")) {
                 mediaServiceUrl = service.getXAddr();
-                logger.info("Media service URL: {}", mediaServiceUrl);
+                logger.info("Media service URL: {}", CredentialUtil.redactUserInfo(mediaServiceUrl));
             } else if (serviceName.contains("ptz")) {
                 ptzServiceUrl = service.getXAddr();
-                logger.info("PTZ service URL: {}", ptzServiceUrl);
+                logger.info("PTZ service URL: {}", CredentialUtil.redactUserInfo(ptzServiceUrl));
             }
         }
 
@@ -397,6 +301,10 @@ public class ONVIFClient implements Closeable {
             "<tt:PanTilt x=\"" + panSpeed + "\" y=\"" + tiltSpeed + "\" xmlns:tt=\"http://www.onvif.org/ver10/schema\"/>" +
             "<tt:Zoom x=\"" + zoomSpeed + "\" xmlns:tt=\"http://www.onvif.org/ver10/schema\"/>" +
             "</tptz:Velocity>" +
+            // The camera stops by itself after this, so a lost Stop (browser closed, network
+            // drop) cannot leave it turning for ever. The viewer repeats the move while a
+            // button is held, so a long press still keeps moving.
+            "<tptz:Timeout>" + CONTINUOUS_MOVE_TIMEOUT + "</tptz:Timeout>" +
             "</tptz:ContinuousMove>"
         );
 
@@ -517,7 +425,7 @@ public class ONVIFClient implements Closeable {
                             + "' to '" + redirectHost + "' is not permitted");
                     }
 
-                    logger.debug("ONVIF SOAP redirect (HTTP {}) {} -> {}", statusCode, currentUrl, redirectUrl);
+                    logger.debug("ONVIF SOAP redirect (HTTP {}) {} -> {}", statusCode, CredentialUtil.redactUserInfo(currentUrl), CredentialUtil.redactUserInfo(redirectUrl));
                     currentUrl = redirectUrl;
                     continue;
                 }
@@ -531,6 +439,12 @@ public class ONVIFClient implements Closeable {
                         throw new IOException("Failed to parse SOAP response body from: " + currentUrl, e);
                     }
                     if (statusCode != 200) {
+                        // ONVIF answers a bad WS-UsernameToken with a NotAuthorized fault
+                        // (usually HTTP 400); some cameras use HTTP 401. Say so plainly, as
+                        // it is the commonest set-up mistake.
+                        if (statusCode == 401 || responseBody.contains("NotAuthorized")) {
+                            throw new CameraAuthException("the camera rejected the user name or password (ONVIF)");
+                        }
                         throw new IOException("SOAP request failed with status " + statusCode + ": " + responseBody);
                     }
                     return responseBody;
@@ -538,7 +452,7 @@ public class ONVIFClient implements Closeable {
                     throw new IOException("Empty response from ONVIF device");
                 }
             } catch (IOException e) {
-                logger.error("Failed to send SOAP request to {}", currentUrl, e);
+                logger.error("Failed to send SOAP request to {}", CredentialUtil.redactUserInfo(currentUrl), e);
                 throw e;
             }
         }
@@ -724,7 +638,7 @@ public class ONVIFClient implements Closeable {
         try {
             Document doc = parseXml(xml);
             String uri = getTextContent(doc, "Uri");
-            logger.debug("Parsed URI: {}", uri);
+            logger.debug("Parsed URI: {}", CredentialUtil.redactUserInfo(uri));
             return uri;
         } catch (Exception e) {
             logger.error("Failed to parse URI", e);
@@ -810,7 +724,7 @@ public class ONVIFClient implements Closeable {
             throw new IOException("Snapshot URI not available for profile: " + profileToken);
         }
 
-        logger.debug("Fetching snapshot from: {}", snapshotUri);
+        logger.debug("Fetching snapshot from: {}", CredentialUtil.redactUserInfo(snapshotUri));
 
         // Create HTTP GET request
         HttpGet httpGet = new HttpGet(snapshotUri);
@@ -846,7 +760,7 @@ public class ONVIFClient implements Closeable {
             return imageBytes;
 
         } catch (IOException e) {
-            logger.error("Failed to retrieve snapshot from {}: {}", snapshotUri, e.getMessage());
+            logger.error("Failed to retrieve snapshot from {}: {}", CredentialUtil.redactUserInfo(snapshotUri), e.getMessage());
             throw e;
         }
     }

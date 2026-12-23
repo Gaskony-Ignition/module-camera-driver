@@ -18,6 +18,7 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import com.gaskony.camera.gateway.util.CredentialUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -390,12 +391,12 @@ public class AddressSpaceBuilder {
             try {
                 String snapshotUri = onvifClient.getSnapshotUri(profile.getToken());
                 if (snapshotUri != null) {
-                    addVariableNode(profileFolder, "SnapshotUri", snapshotUri);
+                    addVariableNode(profileFolder, "SnapshotUri", CredentialUtil.redactUserInfo(snapshotUri));
                 }
 
                 String streamUri = onvifClient.getStreamUri(profile.getToken());
                 if (streamUri != null) {
-                    addVariableNode(profileFolder, "StreamUri", streamUri);
+                    addVariableNode(profileFolder, "StreamUri", CredentialUtil.redactUserInfo(streamUri));
                 }
             } catch (Exception e) {
                 logger.warn("Failed to get URIs for profile {}: {}", profileName, e.getMessage());

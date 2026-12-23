@@ -33,14 +33,14 @@ public record CameraConfig(General general, Connection connection, Streams strea
         @FormCategory("CONNECTION")
         @Label("IP Address")
         @FormField(FormFieldType.TEXT)
-        @Description("IP address of the camera (e.g., 192.168.1.100)")
+        @Description("IP address or host name of the camera (e.g., 192.168.1.100). The camera's password is only ever sent to this host and to the hosts of URL overrides you enter.")
         @Required
         String ipAddress,
 
         @FormCategory("CONNECTION")
-        @Label("Port")
+        @Label("ONVIF Port")
         @FormField(FormFieldType.NUMBER)
-        @Description("Camera port (default: 80 for HTTP, 443 for HTTPS)")
+        @Description("Port of the camera's ONVIF web service, usually 80 (443 with Use HTTPS). Snapshot auto-detection uses it too. RTSP is found on 554 or set by the RTSP URL Override.")
         @DefaultValue("80")
         int port,
 
@@ -82,7 +82,7 @@ public record CameraConfig(General general, Connection connection, Streams strea
         @FormCategory("STREAMS")
         @Label("MJPEG Stream")
         @FormField(FormFieldType.CHECKBOX)
-        @Description("Enable MJPEG video streaming")
+        @Description("Enable MJPEG video streaming from the MJPEG URL below")
         @DefaultValue("true")
         boolean enableMjpeg,
 
@@ -108,9 +108,9 @@ public record CameraConfig(General general, Connection connection, Streams strea
         String snapshotUrl,
 
         @FormCategory("ADVANCED")
-        @Label("MJPEG URL Override")
+        @Label("MJPEG URL")
         @FormField(FormFieldType.TEXT)
-        @Description("Override MJPEG stream URL (leave empty for auto-detection)")
+        @Description("MJPEG stream URL. MJPEG is used only when a URL is entered here; it is not auto-detected.")
         String mjpegUrl,
 
         @FormCategory("ADVANCED")
@@ -123,7 +123,7 @@ public record CameraConfig(General general, Connection connection, Streams strea
         @FormCategory("ADVANCED")
         @Label("SSL/TLS Validation Mode")
         @FormField(FormFieldType.SELECT)
-        @Description("Certificate validation mode for HTTPS connections (STRICT recommended for production)")
+        @Description("Certificate checking for every HTTPS request to this camera: ONVIF, snapshots, MJPEG and auto-detection. Strict is recommended.")
         // ids are the enum's toString() values: that is what the schema's "enum" holds
         // and so what the form already stores, so existing saved values are unchanged.
         @FormChoices(

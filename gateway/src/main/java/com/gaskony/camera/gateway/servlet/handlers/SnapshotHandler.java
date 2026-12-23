@@ -3,7 +3,6 @@ package com.gaskony.camera.gateway.servlet.handlers;
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.gaskony.camera.common.DeviceStatus;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraDevice;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.servlet.CorsManager;
@@ -34,7 +33,6 @@ import java.util.concurrent.atomic.AtomicLong;
  * multiple Perspective components don't hit the camera redundantly.
  */
 public class SnapshotHandler extends BaseHandler {
-
     private static final int MAX_CONCURRENT_SNAPSHOTS = 50;
     private static final AtomicInteger ACTIVE_SNAPSHOTS = new AtomicInteger(0);
 
@@ -55,9 +53,8 @@ public class SnapshotHandler extends BaseHandler {
     public SnapshotHandler(GatewayContext context,
                            CameraExtensionPoint cameraExtensionPoint,
                            Go2RtcManager go2RtcManager,
-                           AuthenticationManager authManager,
                            String moduleVersion) {
-        super(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
+        super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
     }
 
     public static int getActiveSnapshots() {
@@ -123,10 +120,6 @@ public class SnapshotHandler extends BaseHandler {
 
     public Object handle(RequestContext requestContext, HttpServletResponse response) throws Exception {
         logger.debug("Snapshot request received");
-
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
 
         if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
@@ -247,7 +240,6 @@ public class SnapshotHandler extends BaseHandler {
 
     private byte[] fetchSnapshotBytes(CameraDevice device, String deviceName, String profileToken)
             throws IOException {
-
         long fetchStart = System.currentTimeMillis();
         byte[] snapshotBytes = null;
 
@@ -321,7 +313,6 @@ public class SnapshotHandler extends BaseHandler {
     private void sendResponse(HttpServletResponse response, RequestContext requestContext,
             byte[] snapshotBytes, String deviceName, String profileToken, long startTime)
             throws IOException {
-
         response.setContentType("image/jpeg");
         response.setContentLength(snapshotBytes.length);
         String origin = requestContext.getRequest().getHeader("Origin");

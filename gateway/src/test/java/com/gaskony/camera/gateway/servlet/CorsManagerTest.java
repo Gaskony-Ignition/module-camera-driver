@@ -44,17 +44,18 @@ class CorsManagerTest {
     }
 
     // -----------------------------------------------------------------------
-    // Localhost / loopback — always allowed
+    // Localhost / loopback — not special (4.0.0): any program on the viewer's machine
+    // can serve a page there.
     // -----------------------------------------------------------------------
 
     @Test
-    void testIsAllowedOrigin_Localhost_ReturnsTrue() {
-        assertThat(CorsManager.isAllowedOrigin("http://localhost:8088", request)).isTrue();
+    void testIsAllowedOrigin_Localhost_ReturnsFalse() {
+        assertThat(CorsManager.isAllowedOrigin("http://localhost:3000", request)).isFalse();
     }
 
     @Test
-    void testIsAllowedOrigin_LoopbackIp_ReturnsTrue() {
-        assertThat(CorsManager.isAllowedOrigin("http://127.0.0.1:8088", request)).isTrue();
+    void testIsAllowedOrigin_LoopbackIp_ReturnsFalse() {
+        assertThat(CorsManager.isAllowedOrigin("http://127.0.0.1:3000", request)).isFalse();
     }
 
     // -----------------------------------------------------------------------

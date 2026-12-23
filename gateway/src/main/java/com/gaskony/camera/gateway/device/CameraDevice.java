@@ -12,24 +12,13 @@ import com.gaskony.camera.gateway.onvif.ONVIFService;
 import com.gaskony.camera.gateway.onvif.PTZStatus;
 import com.gaskony.camera.gateway.servlet.handlers.SnapshotHandler;
 import com.gaskony.camera.gateway.stream.Go2RtcManager;
+import com.gaskony.camera.gateway.util.CameraHttp;
 import com.gaskony.camera.gateway.util.CredentialUtil;
-import org.apache.hc.client5.http.auth.AuthScope;
-import org.apache.hc.client5.http.auth.CredentialsStore;
-import org.apache.hc.client5.http.auth.UsernamePasswordCredentials;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
-import org.apache.hc.client5.http.config.ConnectionConfig;
-import org.apache.hc.client5.http.config.RequestConfig;
-import org.apache.hc.client5.http.impl.auth.BasicCredentialsProvider;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
-import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
-import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
-import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
-import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
-import org.apache.hc.core5.ssl.SSLContextBuilder;
-import org.apache.hc.core5.util.Timeout;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.ManagedAddressSpaceWithLifecycle;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaFolderNode;
@@ -39,7 +28,6 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.net.ssl.SSLContext;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -105,13 +93,6 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         "/onvif/snapshot",
     };
 
-    private static final String[] COMMON_MJPEG_PATHS = {
-        "/video.mjpg",
-        "/mjpeg/1",
-        "/cgi-bin/mjpeg",
-        "/axis-cgi/mjpg/video.cgi",                   // Axis
-    };
-
     // ── Instance state ──
 
     private final DeviceContext context;
@@ -121,6 +102,8 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
 
     private UaFolderNode rootNode;
     private volatile String deviceStatus = DeviceStatus.INITIALIZING.displayName();
+    private volatile List<ConnectionTester.Result> lastConnectionCheck = List.of();
+    private volatile boolean stopped;
 
     // ONVIF state (only used for PTZ and gap-filling)
     private ONVIFClient onvifClient;
@@ -259,7 +242,7 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
                 try {
                     effectiveRtspUrl = onvifClient.getStreamUri(defaultProfileToken);
                     if (effectiveRtspUrl != null) {
-                        logger.info("RTSP URL from ONVIF: {}", effectiveRtspUrl);
+                        logger.info("RTSP URL from ONVIF: {}", CredentialUtil.redactUserInfo(effectiveRtspUrl));
                     }
                 } catch (Exception e) {
                     logger.debug("Could not get RTSP URI from ONVIF: {}", e.getMessage());
@@ -269,7 +252,7 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
                 try {
                     effectiveSnapshotUrl = onvifClient.getSnapshotUri(defaultProfileToken);
                     if (effectiveSnapshotUrl != null) {
-                        logger.info("Snapshot URL from ONVIF: {}", effectiveSnapshotUrl);
+                        logger.info("Snapshot URL from ONVIF: {}", CredentialUtil.redactUserInfo(effectiveSnapshotUrl));
                     }
                 } catch (Exception e) {
                     logger.debug("Could not get snapshot URI from ONVIF: {}", e.getMessage());
@@ -285,16 +268,15 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         if (snapshotEnabled && effectiveSnapshotUrl == null) {
             effectiveSnapshotUrl = probeSnapshotUrl(ipAddress, port, username, password, useHttps);
         }
-        if (mjpegEnabled && effectiveMjpegUrl == null) {
-            effectiveMjpegUrl = probeMjpegUrl(ipAddress, port, username, password, useHttps);
-        }
+        // MJPEG is never guessed: the URL is whatever the user entered. Guessing sent the
+        // camera's password to a list of vendor paths and could pick the wrong stream.
 
         // If RTSP still not found, build a default URL from the IP
         // go2rtc will handle the actual connection — it can reach cameras even when
         // JVM socket probing can't (e.g., Docker bridge networking)
         if (rtspEnabled && effectiveRtspUrl == null) {
             effectiveRtspUrl = String.format("rtsp://%s:%d/stream1", ipAddress, RTSP_DEFAULT_PORT);
-            logger.info("No RTSP stream discovered — using default URL: {}", effectiveRtspUrl);
+            logger.info("No RTSP stream discovered — using default URL: {}", CredentialUtil.redactUserInfo(effectiveRtspUrl));
             logger.info("If this doesn't work, set the RTSP URL Override in the Advanced section");
         }
 
@@ -302,13 +284,14 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         if (effectiveSnapshotUrl != null || effectiveMjpegUrl != null) {
             cameraClient = new GenericCameraClient(
                 effectiveSnapshotUrl, effectiveMjpegUrl,
-                username, password, timeout
+                username, password, timeout,
+                config.advanced().sslValidationMode(), credentialHosts()
             );
         }
 
         // Register RTSP stream with go2rtc
         if (effectiveRtspUrl != null && go2RtcManager != null) {
-            String authenticatedRtspUrl = CredentialUtil.embedCredentials(effectiveRtspUrl, username, password);
+            String authenticatedRtspUrl = getAuthenticatedUrl(effectiveRtspUrl);
             if (go2RtcManager.isAvailable()) {
                 go2RtcStreamRegistered = go2RtcManager.addStream(context.getName(), authenticatedRtspUrl);
                 if (go2RtcStreamRegistered) {
@@ -339,8 +322,9 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
                 context.getName(), e.getMessage(), e);
         }
 
-        // Always running
-        deviceStatus = DeviceStatus.RUNNING.displayName();
+        // Running only if the camera really answers on at least one switched-on method; a
+        // wrong address or password used to show "Running" here regardless.
+        checkConnectionAndSetStatus();
 
         logger.info("=== Camera {} started: RTSP={}, Snapshot={}, MJPEG={}, ONVIF={}, PTZ={}, go2rtc={} ===",
             context.getName(),
@@ -388,7 +372,7 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
             // 200 = OK, 401 = auth required (path exists), both mean valid stream
             if (status == 200 || status == 401) {
                 String url = String.format("rtsp://%s:%d%s", ip, port, path);
-                logger.info("Found RTSP stream: {} (status {})", url, status);
+                logger.info("Found RTSP stream: {} (status {})", CredentialUtil.redactUserInfo(url), status);
                 return url;
             }
         }
@@ -402,11 +386,11 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         String protocol = useHttps ? "https" : "http";
         logger.info("Probing for snapshot URLs on {}://{}:{}...", protocol, ip, port);
 
-        try (CloseableHttpClient probeClient = createProbeHttpClient(username, password, useHttps)) {
+        try (CloseableHttpClient probeClient = createProbeHttpClient(username, password)) {
             for (String path : COMMON_SNAPSHOT_PATHS) {
                 String url = String.format("%s://%s:%d%s", protocol, ip, port, path);
                 if (testHttpImageUrl(probeClient, url)) {
-                    logger.info("Found snapshot URL: {}", url);
+                    logger.info("Found snapshot URL: {}", CredentialUtil.redactUserInfo(url));
                     return url;
                 }
             }
@@ -415,29 +399,6 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         }
 
         logger.info("No snapshot URLs found on {}://{}:{}", protocol, ip, port);
-        return null;
-    }
-
-    /**
-     * Probes for MJPEG stream endpoints on the camera's web port.
-     */
-    private String probeMjpegUrl(String ip, int port, String username, String password, boolean useHttps) {
-        String protocol = useHttps ? "https" : "http";
-        logger.info("Probing for MJPEG URLs on {}://{}:{}...", protocol, ip, port);
-
-        try (CloseableHttpClient probeClient = createProbeHttpClient(username, password, useHttps)) {
-            for (String path : COMMON_MJPEG_PATHS) {
-                String url = String.format("%s://%s:%d%s", protocol, ip, port, path);
-                if (testHttpStreamUrl(probeClient, url)) {
-                    logger.info("Found MJPEG URL: {}", url);
-                    return url;
-                }
-            }
-        } catch (Exception e) {
-            logger.debug("MJPEG probing error: {}", e.getMessage());
-        }
-
-        logger.info("No MJPEG URLs found on {}://{}:{}", protocol, ip, port);
         return null;
     }
 
@@ -497,56 +458,12 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
     }
 
     /**
-     * Creates a short-timeout HTTP client for probing with auth and SSL support.
+     * A short-timeout client for probing, with the device's own TLS setting and credentials
+     * scoped to the device's host (see {@link CameraHttp}).
      */
-    private CloseableHttpClient createProbeHttpClient(String username, String password, boolean useHttps) throws Exception {
-        // HttpClient 5 splits the old single connect/socket/connectionRequest
-        // timeout trio across two objects: RequestConfig keeps the
-        // connection-lease wait, while connect + socket (data-wait) timeouts
-        // move to the connection manager's ConnectionConfig. All three keep the
-        // same PROBE_TIMEOUT_MS duration as before.
-        Timeout probeTimeout = Timeout.ofMilliseconds(PROBE_TIMEOUT_MS);
-
-        RequestConfig probeConfig = RequestConfig.custom()
-            .setConnectionRequestTimeout(probeTimeout)
-            .setResponseTimeout(probeTimeout)
-            .setRedirectsEnabled(true)
-            .build();
-
-        ConnectionConfig connectionConfig = ConnectionConfig.custom()
-            .setConnectTimeout(probeTimeout)
-            .setSocketTimeout(probeTimeout)
-            .build();
-
-        PoolingHttpClientConnectionManagerBuilder connectionManagerBuilder =
-            PoolingHttpClientConnectionManagerBuilder.create()
-                .setDefaultConnectionConfig(connectionConfig);
-
-        // Accept any certificate for probing (cameras commonly use self-signed).
-        // Custom TLS now goes through the connection manager as a TlsSocketStrategy
-        // rather than the client builder directly.
-        if (useHttps) {
-            SSLContext sslContext = SSLContextBuilder.create()
-                .loadTrustMaterial(null, (chain, authType) -> true)
-                .build();
-            connectionManagerBuilder.setTlsSocketStrategy(
-                new DefaultClientTlsStrategy(sslContext, NoopHostnameVerifier.INSTANCE));
-        }
-
-        HttpClientBuilder builder = HttpClientBuilder.create()
-            .setConnectionManager(connectionManagerBuilder.build())
-            .setDefaultRequestConfig(probeConfig);
-
-        // Add credentials for Basic/Digest auth
-        if (username != null && !username.isEmpty()) {
-            CredentialsStore creds = new BasicCredentialsProvider();
-            creds.setCredentials(new AuthScope(null, -1),
-                new UsernamePasswordCredentials(username,
-                    (password != null ? password : "").toCharArray()));
-            builder.setDefaultCredentialsProvider(creds);
-        }
-
-        return builder.build();
+    private CloseableHttpClient createProbeHttpClient(String username, String password) {
+        return CameraHttp.build(config.advanced().sslValidationMode(), PROBE_TIMEOUT_MS, username, password,
+            CameraHttp.authHosts(config.connection().ipAddress()), true);
     }
 
     /**
@@ -566,28 +483,6 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
             return statusCode == 200 && contentType.startsWith("image/");
         } catch (Exception e) {
             logger.trace("Snapshot probe {} — {}", url, e.getMessage());
-            return false;
-        }
-    }
-
-    /**
-     * Tests if an HTTP URL returns a streaming response (for MJPEG probing).
-     * Checks for multipart/x-mixed-replace or video content type.
-     */
-    private boolean testHttpStreamUrl(CloseableHttpClient client, String url) {
-        HttpGet get = new HttpGet(url);
-        // try-with-resources releases the pooled connection on every path —
-        // HttpClient 5 request objects no longer expose releaseConnection().
-        try (ClassicHttpResponse response = client.execute(get)) {
-            int statusCode = response.getCode();
-            HttpEntity entity = response.getEntity();
-            String contentType = entity != null && entity.getContentType() != null
-                ? entity.getContentType().toLowerCase() : "";
-            EntityUtils.consumeQuietly(entity);
-
-            return statusCode == 200 && (contentType.contains("multipart") || contentType.contains("video"));
-        } catch (Exception e) {
-            logger.trace("MJPEG probe {} — {}", url, e.getMessage());
             return false;
         }
     }
@@ -939,13 +834,62 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
                 if (profiles != null && config.advanced().pollInterval() > 0) {
                     startPolling(profiles);
                 }
-                deviceStatus = DeviceStatus.RUNNING.displayName();
-            } else {
-                deviceStatus = DeviceStatus.RUNNING.displayName(); // Still running, just no ONVIF
             }
         } catch (Exception e) {
             logger.error("Reconnection failed", e);
+        }
+        checkConnectionAndSetStatus();
+    }
+
+    // ── Connection check ──
+
+    /** How long a device in error waits before checking the camera again. */
+    private static final long RECHECK_DELAY_S = 30;
+
+    /**
+     * Tries every switched-on method with the current settings (see {@link ConnectionTester}).
+     * Registers the RTSP stream with go2rtc first if it is not yet, so RTSP can be checked.
+     */
+    public List<ConnectionTester.Result> testConnection() {
+        if (!go2RtcStreamRegistered) {
+            tryRegisterGo2Rtc();
+        }
+        String password = CredentialUtil.resolvePassword(context.getGatewayContext(), config.connection().password());
+        List<ConnectionTester.Result> results = ConnectionTester.run(config, password, context.getName(),
+            effectiveSnapshotUrl, effectiveMjpegUrl, effectiveRtspUrl, go2RtcManager, go2RtcStreamRegistered,
+            credentialHosts());
+        lastConnectionCheck = List.copyOf(results);
+        return lastConnectionCheck;
+    }
+
+    /** The outcome of the last connection check (empty before the first). */
+    public List<ConnectionTester.Result> getLastConnectionCheck() {
+        return lastConnectionCheck;
+    }
+
+    private void checkConnectionAndSetStatus() {
+        if (stopped) {
+            return;
+        }
+        List<ConnectionTester.Result> results = testConnection();
+        if (ConnectionTester.anyWorks(results)) {
             deviceStatus = DeviceStatus.RUNNING.displayName();
+            String problems = ConnectionTester.summary(results);
+            if (!problems.isEmpty()) {
+                logger.warn("Camera {} is running, but: {}", context.getName(), problems);
+            }
+        } else {
+            deviceStatus = DeviceStatus.ERROR.displayName() + ": " + ConnectionTester.summary(results);
+            logger.warn("Camera {} is not reachable: {} (checking again in {} s)", context.getName(),
+                ConnectionTester.summary(results), RECHECK_DELAY_S);
+            // Check again later, so a camera that was off when the gateway started comes
+            // back without anyone having to touch the device.
+            java.util.concurrent.CompletableFuture.delayedExecutor(RECHECK_DELAY_S, java.util.concurrent.TimeUnit.SECONDS,
+                CameraExtensionPoint.getProbeExecutor()).execute(() -> {
+                    if (!stopped && deviceStatus.startsWith(DeviceStatus.ERROR.displayName())) {
+                        checkConnectionAndSetStatus();
+                    }
+                });
         }
     }
 
@@ -953,6 +897,7 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
 
     private void onShutdown() {
         logger.info("Shutting down Camera device: {}", context.getName());
+        stopped = true;
 
         // Not gated on go2RtcStreamRegistered: addStream can register the stream in
         // go2rtc and still return false (timeout reading the reply), which would leave
@@ -1067,12 +1012,27 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
     }
 
     /**
-     * Returns the given URL with this camera's stored credentials embedded.
+     * Returns the given URL with this camera's stored credentials embedded, but only when the
+     * URL's host is one the credentials belong to ({@link #credentialHosts()}); any other URL is
+     * returned unchanged.
      */
     public String getAuthenticatedUrl(String rawUrl) {
+        if (!credentialHosts().contains(CameraHttp.hostOf(rawUrl))) {
+            return rawUrl;
+        }
         String username = config.connection().username();
         String password = CredentialUtil.resolvePassword(context.getGatewayContext(), config.connection().password());
         return CredentialUtil.embedCredentials(rawUrl, username, password);
+    }
+
+    /**
+     * The hosts this camera's credentials may be sent to: the configured address and the hosts
+     * of the URL overrides the user typed. A host the camera reports about itself (an ONVIF
+     * stream or snapshot URI on another machine) is not on the list.
+     */
+    public java.util.Set<String> credentialHosts() {
+        CameraConfig.Advanced adv = config.advanced();
+        return CameraHttp.authHosts(config.connection().ipAddress(), adv.rtspUrl(), adv.snapshotUrl(), adv.mjpegUrl());
     }
 
     /**
@@ -1085,9 +1045,6 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         if (go2RtcManager == null || !go2RtcManager.isAvailable()) {
             return false;
         }
-
-        String username = config.connection().username();
-        String password = CredentialUtil.resolvePassword(context.getGatewayContext(), config.connection().password());
 
         // Use discovered RTSP URL
         String rtspUrl = effectiveRtspUrl;
@@ -1105,7 +1062,7 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
             return false;
         }
 
-        String authenticatedUrl = CredentialUtil.embedCredentials(rtspUrl, username, password);
+        String authenticatedUrl = getAuthenticatedUrl(rtspUrl);
         go2RtcStreamRegistered = go2RtcManager.addStream(context.getName(), authenticatedUrl);
 
         if (go2RtcStreamRegistered) {

@@ -2,7 +2,6 @@ package com.gaskony.camera.gateway.servlet.handlers;
 
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.stream.Go2RtcManager;
 import jakarta.servlet.http.HttpServletResponse;
@@ -26,7 +25,6 @@ import java.util.Set;
  * URL: /data/camera-driver/logs/gateway
  */
 public class GatewayLogHandler extends BaseHandler {
-
     private static final int DEFAULT_LOG_LINES = 100;
     private static final int MAX_LOG_LINES = 500;
     private static final String CAMERA_DRIVER_LOGGER_PREFIX = "com.gaskony.camera";
@@ -34,30 +32,21 @@ public class GatewayLogHandler extends BaseHandler {
     public GatewayLogHandler(GatewayContext context,
                               CameraExtensionPoint cameraExtensionPoint,
                               Go2RtcManager go2RtcManager,
-                              AuthenticationManager authManager,
                               String moduleVersion) {
-        super(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
+        super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
     }
 
     public Object handleGatewayLogs(RequestContext requestContext, HttpServletResponse response) throws Exception {
         logger.debug("Gateway logs request received");
 
-        // P3-CD: shared AccessControl pattern. This endpoint returns
-        // gateway-wide log content (Camera-tagged + optionally global), so it
-        // is a candidate for a real administrator check if one is ever added.
-        // Note there is no requireAdministrator() to "elevate" to — the alias
-        // that used to exist only re-checked authentication (removed
-        // 10/08/2026); adding a genuine role check is the actual work.
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
-
         try {
             JSONObject result = new JSONObject();
 
             int maxLines = parseLogLines(requestContext.getRequest().getParameter("lines"));
-            String moduleOnlyParam = requestContext.getRequest().getParameter("moduleOnly");
-            boolean moduleOnly = moduleOnlyParam == null || !"false".equalsIgnoreCase(moduleOnlyParam);
+            // Always this module's own loggers. The gateway log as a whole holds other modules'
+            // messages, user names and addresses; this route is not the place to hand it out,
+            // whatever moduleOnly says (the parameter is ignored).
+            boolean moduleOnly = true;
             long afterEventId = parseAfterEventId(requestContext.getRequest().getParameter("after"));
             Set<String> levelFilter = parseLevelFilter(requestContext.getRequest().getParameter("level"));
 
@@ -121,7 +110,6 @@ public class GatewayLogHandler extends BaseHandler {
 
         try (Connection conn = DriverManager.getConnection(url);
              PreparedStatement stmt = conn.prepareStatement(sql.toString())) {
-
             for (int i = 0; i < params.size(); i++) {
                 Object param = params.get(i);
                 if (param instanceof Long) {

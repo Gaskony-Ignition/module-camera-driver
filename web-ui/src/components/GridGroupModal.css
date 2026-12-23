@@ -46,3 +46,36 @@
   gap: 8px;
   margin-top: 16px;
 }
+
+/* Existing groups: rename and delete (4.0.0). */
+.grid-group-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.grid-group-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.grid-group-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grid-group-row .form-input {
+  flex: 1;
+}
+
+.grid-group-row .btn-danger {
+  background: #c62828;
+  border-color: #c62828;
+  color: #fff;
+}

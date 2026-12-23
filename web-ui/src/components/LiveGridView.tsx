@@ -201,6 +201,26 @@ function LiveGridView() {
     setModalOpen(false)
   }, [switchGroup])
 
+  const renameGroup = useCallback((id: string, name: string) => {
+    setGroups(prev => {
+      if (!prev[id]) return prev
+      const updated = { ...prev, [id]: { ...prev[id], name } }
+      localStorage.setItem(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
+      return updated
+    })
+  }, [])
+
+  const deleteGroup = useCallback((id: string) => {
+    setGroups(prev => {
+      const updated = { ...prev }
+      delete updated[id]
+      localStorage.setItem(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
+      return updated
+    })
+    // Deleting the group on screen falls back to All Cameras rather than an empty grid.
+    if (activeGroup === id) switchGroup(DEFAULT_GROUP_ID)
+  }, [activeGroup, switchGroup])
+
   // -- Camera assignment ---------------------------------------------------
 
   const handleCameraChange = useCallback((cellIndex: number, deviceName: string) => {
@@ -374,6 +394,9 @@ function LiveGridView() {
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         onCreate={createGroup}
+        groups={groupKeys.map(k => ({ id: k, name: groups[k].name || k }))}
+        onRename={renameGroup}
+        onDelete={deleteGroup}
       />
     </div>
   )

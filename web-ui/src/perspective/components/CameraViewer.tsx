@@ -10,7 +10,7 @@ import {
 import { StreamMode, StreamStatus, ActiveTransport } from '../types';
 import { CAMERA_THEME } from '../theme';
 import { API } from '../../api/paths';
-import { CameraAuthDelegate, cameraAuthHeaders, cameraTokenHolder, useCameraToken } from '../cameraAuth';
+import { CameraAuthDelegate, TokenHolder, cameraAuthHeaders, delegateOf, holderOf, useCameraToken } from '../cameraAuth';
 import { CameraStreamEngine } from '../../utils/CameraStreamEngine';
 
 export const CAMERA_VIEWER_TYPE = 'cam.display.camera-viewer';
@@ -32,19 +32,16 @@ export function useCameraStream(
     mode: StreamMode,
     snapshotInterval: number,
     videoRef: React.RefObject<HTMLVideoElement | null>,
-    imgRef: React.RefObject<HTMLImageElement | null>
+    imgRef: React.RefObject<HTMLImageElement | null>,
+    holder: TokenHolder
 ) {
-    const token = useCameraToken();
+    const { token, error: tokenError } = useCameraToken(holder);
     const tokenRef = useRef<string | null>(token);
-    // Keep the ref in sync with the latest token so fetch closures always read
-    // the current value without re-running the stream effect on every token refresh.
-    // tokenReady flips to true once on the first non-null token so the stream
-    // effect can start; subsequent token refreshes only update the ref silently.
-    const [tokenReady, setTokenReady] = useState<boolean>(token !== null);
-    useEffect(() => {
-        tokenRef.current = token;
-        if (token !== null) setTokenReady(true);
-    }, [token]);
+    // The stream (re)starts when a token appears, not on every refresh: a refresh only
+    // updates the ref the fetches read. A token goes back to null when the component asks
+    // for a new one (the camera changed), so the new camera starts with its own token.
+    const hasToken = token !== null;
+    tokenRef.current = token;
     const [status, setStatus] = useState<StreamStatus>('idle');
     const [error, setError] = useState<string>('');
     const [activeMode, setActiveMode] = useState<ActiveTransport>(null);
@@ -64,10 +61,14 @@ export function useCameraStream(
             setStatus('idle');
             return;
         }
-        // Wait for the auth token from the gateway delegate before issuing any request;
-        // without it every fetch would 401. The effect re-runs when the token arrives.
+        // Without a token every request would be refused; say why rather than spin.
         if (!tokenRef.current) {
-            setStatus('loading');
+            if (tokenError) {
+                setStatus('error');
+                setError(tokenError);
+            } else {
+                setStatus('loading');
+            }
             return;
         }
         const videoEl = videoRef.current;
@@ -91,23 +92,33 @@ export function useCameraStream(
         });
         engineRef.current = engine;
         engine.start();
-    }, [deviceName, mode, snapshotInterval, cleanup, videoRef, imgRef]);
+    }, [deviceName, mode, snapshotInterval, cleanup, videoRef, imgRef, tokenError]);
 
     useEffect(() => {
         start();
         return cleanup;
-        // tokenReady is intentionally included: it gates the initial start() until the
-        // auth token has arrived, then triggers exactly one restart once it does.
-    }, [start, cleanup, tokenReady]);
+    }, [start, cleanup, hasToken]);
 
     return { status, error, activeMode, retry: start };
+}
+
+/** Asks the component's gateway delegate for a token for its current properties. */
+export function useTokenForProps(store: unknown, key: string) {
+    useEffect(() => {
+        const delegate = delegateOf(store);
+        if (!delegate) return;
+        // The token in hand covers what the component showed before; drop it and ask again.
+        delegate.holder.set({ token: null, error: null });
+        delegate.requestToken();
+    }, [store, key]);
 }
 
 /** Downloads a snapshot JPEG for the given device. */
 export function saveSnapshot(
     deviceName: string,
     activeMode: ActiveTransport,
-    imgRef: React.RefObject<HTMLImageElement | null>
+    imgRef: React.RefObject<HTMLImageElement | null>,
+    holder: TokenHolder
 ) {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const filename = `${deviceName}_${timestamp}.jpg`;
@@ -120,7 +131,7 @@ export function saveSnapshot(
         a.click();
     } else {
         // In WebRTC/MSE mode or no blob available, fetch a fresh snapshot
-        fetch(API.snapshot(deviceName), { credentials: 'include', headers: cameraAuthHeaders(cameraTokenHolder.get()) })
+        fetch(API.snapshot(deviceName), { credentials: 'include', headers: cameraAuthHeaders(holder.get()) })
             .then(r => r.blob())
             .then(blob => {
                 const url = URL.createObjectURL(blob);
@@ -172,23 +183,46 @@ const ptzStyles = {
     },
 };
 
-function PtzControls({ deviceName }: { deviceName: string }) {
-    const token = useCameraToken();
+/** How often a held PTZ button repeats its move; the camera stops by itself after 5 s. */
+const PTZ_REPEAT_MS = 2000;
+
+function PtzControls({ deviceName, holder, onError }: {
+    deviceName: string;
+    holder: TokenHolder;
+    onError: (message: string) => void;
+}) {
+    const held = useRef<number | null>(null);
+
+    // A failed command is shown, not swallowed: a PTZ pad that silently does nothing is the
+    // worst outcome for an operator.
+    const send = (url: string) => {
+        fetch(url, { method: 'POST', credentials: 'include', headers: cameraAuthHeaders(holder.get()) })
+            .then(async (r) => {
+                if (!r.ok) {
+                    const text = (await r.text().catch(() => '')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+                    onError(`PTZ failed (HTTP ${r.status})${text ? ': ' + text.slice(0, 160) : ''}`);
+                }
+            })
+            .catch((e: unknown) => onError(`PTZ failed: ${e instanceof Error ? e.message : String(e)}`));
+    };
+
+    const release = () => {
+        if (held.current !== null) {
+            window.clearInterval(held.current);
+            held.current = null;
+        }
+    };
+    useEffect(() => release, []);
 
     const sendMove = (pan: number, tilt: number, zoom: number) => {
-        fetch(API.ptzMove(deviceName, pan, tilt, zoom), {
-            method: 'POST',
-            credentials: 'include',
-            headers: cameraAuthHeaders(token),
-        }).catch(() => { /* fire-and-forget PTZ command */ });
+        release();
+        send(API.ptzMove(deviceName, pan, tilt, zoom));
+        held.current = window.setInterval(() => send(API.ptzMove(deviceName, pan, tilt, zoom)), PTZ_REPEAT_MS);
     };
 
     const sendStop = () => {
-        fetch(API.ptzStop(deviceName), {
-            method: 'POST',
-            credentials: 'include',
-            headers: cameraAuthHeaders(token),
-        }).catch(() => { /* fire-and-forget PTZ stop */ });
+        release();
+        send(API.ptzStop(deviceName));
     };
 
     const onStart = (pan: number, tilt: number, zoom: number) => (e: React.MouseEvent | React.TouchEvent) => {
@@ -198,7 +232,7 @@ function PtzControls({ deviceName }: { deviceName: string }) {
 
     const onEnd = (e: React.MouseEvent | React.TouchEvent) => {
         e.preventDefault();
-        sendStop();
+        if (held.current !== null) sendStop();
     };
 
     // Enter/Space mirror the mouse/touch hold -- with only onMouseDown/onMouseUp
@@ -323,7 +357,53 @@ const styles = {
         maxWidth: '80%',
         lineHeight: 1.5,
     },
+    retryBtn: {
+        marginTop: 8,
+        background: 'rgba(255,255,255,0.12)',
+        border: `1px solid ${CAMERA_THEME.textMuted}`,
+        color: CAMERA_THEME.text,
+        fontSize: '12px',
+        padding: '4px 12px',
+        borderRadius: 4,
+        cursor: 'pointer',
+    },
+    saveCorner: {
+        position: 'absolute' as const,
+        bottom: 6,
+        right: 6,
+    },
+    ptzError: {
+        position: 'absolute' as const,
+        top: 8,
+        left: 8,
+        right: 120,
+        padding: '4px 8px',
+        background: 'rgba(0,0,0,0.75)',
+        color: CAMERA_THEME.error,
+        fontSize: '12px',
+        fontFamily: CAMERA_THEME.fontFamily,
+        borderRadius: 4,
+    },
 };
+
+/** Whether the camera has PTZ, read from its status (null until known). */
+function useHasPtz(deviceName: string, holder: TokenHolder, wanted: boolean): boolean | null {
+    const { token } = useCameraToken(holder);
+    const [hasPtz, setHasPtz] = useState<boolean | null>(null);
+    useEffect(() => {
+        setHasPtz(null);
+        if (!wanted || !deviceName || !token) return;
+        let live = true;
+        fetch(API.deviceStatus(deviceName), { credentials: 'include', headers: cameraAuthHeaders(token) })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((j) => { if (live) setHasPtz(Boolean(j && j.hasPTZ)); })
+            .catch(() => { if (live) setHasPtz(false); });
+        return () => { live = false; };
+        // The token is in the deps only so the check runs once one exists, not on refreshes.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [deviceName, wanted, token !== null]);
+    return hasPtz;
+}
 
 function CameraViewerComponent(props: CameraViewerProps) {
     const {
@@ -336,11 +416,53 @@ function CameraViewerComponent(props: CameraViewerProps) {
         showPtzControls = false,
     } = props.props;
     const emitProps = props.emit({ style: styles.container });
+    const holder = holderOf(props.store);
+    // A token covers one camera and says whether PTZ is allowed, so these two ask for a new one.
+    useTokenForProps(props.store, `${deviceName}|${showPtzControls}`);
 
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const imgRef = useRef<HTMLImageElement | null>(null);
 
-    const { status, error, activeMode } = useCameraStream(deviceName, mode, snapshotInterval, videoRef, imgRef);
+    const { status, error, activeMode, retry } = useCameraStream(deviceName, mode, snapshotInterval, videoRef, imgRef, holder);
+    const hasPtz = useHasPtz(deviceName, holder, showPtzControls);
+    const [ptzError, setPtzError] = useState<string>('');
+    useEffect(() => {
+        if (!ptzError) return;
+        const t = window.setTimeout(() => setPtzError(''), 5000);
+        return () => window.clearTimeout(t);
+    }, [ptzError]);
+
+    // Outputs for bindings and scripts: props.status / props.error, and component events.
+    useEffect(() => {
+        const store = props.store;
+        try {
+            store?.props?.write?.('status', status);
+            store?.props?.write?.('error', error);
+            store?.props?.write?.('transport', activeMode ?? '');
+        } catch {
+            // Designer preview without a live store: nothing to write to.
+        }
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const events = (props as any).componentEvents;
+            events?.fireComponentEvent?.('onStatusChange', { status, error, transport: activeMode ?? '' });
+            if (status === 'error') events?.fireComponentEvent?.('onError', { error });
+        } catch {
+            // Same as above.
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [status, error, activeMode]);
+
+    const saveButton = showSaveButton && deviceName && status === 'streaming' && (
+        <button
+            style={styles.saveBtn}
+            onClick={() => saveSnapshot(deviceName, activeMode, imgRef, holder)}
+            title="Save snapshot"
+            aria-label="Save snapshot"
+        >
+            {'\u2B73'}
+        </button>
+    );
 
     return (
         <div {...emitProps}>
@@ -371,8 +493,9 @@ function CameraViewerComponent(props: CameraViewerProps) {
             )}
 
             {status === 'error' && (
-                <div style={styles.centerOverlay}>
+                <div style={styles.centerOverlay} role="alert">
                     <div style={styles.errorText}>{error}</div>
+                    <button style={styles.retryBtn} onClick={retry} aria-label="Retry">Retry</button>
                 </div>
             )}
 
@@ -382,21 +505,21 @@ function CameraViewerComponent(props: CameraViewerProps) {
                         <span style={styles.statusDot(status)} />
                         {deviceName}
                     </span>
-                    {showSaveButton && (
-                        <button
-                            style={styles.saveBtn}
-                            onClick={() => saveSnapshot(deviceName, activeMode, imgRef)}
-                            title="Save snapshot"
-                            aria-label="Save snapshot"
-                        >
-                            {'\u2B73'}
-                        </button>
-                    )}
+                    {saveButton}
                 </div>
             )}
 
-            {showPtzControls && deviceName && status === 'streaming' && (
-                <PtzControls deviceName={deviceName} />
+            {/* The save button does not depend on the overlay: it gets its own corner. */}
+            {!showOverlay && saveButton && (
+                <div style={styles.saveCorner}>{saveButton}</div>
+            )}
+
+            {showPtzControls && deviceName && status === 'streaming' && hasPtz === true && (
+                <PtzControls deviceName={deviceName} holder={holder} onError={setPtzError} />
+            )}
+
+            {ptzError && (
+                <div style={styles.ptzError} role="alert">{ptzError}</div>
             )}
         </div>
     );

@@ -119,4 +119,29 @@ public final class CredentialUtil {
         }
         return out.toString();
     }
+
+    /**
+     * Removes any user:password@ part from a URL, for anything a person or another system can
+     * read: REST responses, OPC tags, log lines. Camera-reported URIs and hand-typed overrides
+     * can both carry credentials. Non-URLs and null pass through unchanged.
+     */
+    public static String redactUserInfo(String url) {
+        if (url == null) {
+            return null;
+        }
+        int scheme = url.indexOf("://");
+        if (scheme < 0) {
+            return url;
+        }
+        int start = scheme + 3;
+        int end = start;
+        while (end < url.length() && "/?#".indexOf(url.charAt(end)) < 0) {
+            end++;
+        }
+        int at = url.lastIndexOf('@', end - 1);
+        if (at < start) {
+            return url;
+        }
+        return url.substring(0, start) + url.substring(at + 1);
+    }
 }

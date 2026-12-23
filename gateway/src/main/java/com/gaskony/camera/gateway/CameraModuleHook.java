@@ -12,7 +12,6 @@ import com.gaskony.camera.common.CameraComponents;
 import com.gaskony.camera.common.CameraDriverPaths;
 import com.gaskony.camera.gateway.auth.SessionTokenStore;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
-import com.gaskony.camera.gateway.device.LegacyCameraExtensionPoint;
 import com.gaskony.camera.gateway.perspective.CameraComponentDelegate;
 import com.gaskony.camera.gateway.servlet.CameraRoutes;
 import com.gaskony.camera.gateway.servlet.RateLimiter;
@@ -42,14 +41,6 @@ public class CameraModuleHook extends AbstractDeviceModuleHook {
     private static final Logger logger = LoggerFactory.getLogger(CameraModuleHook.class);
     private GatewayContext context;
     private CameraExtensionPoint cameraExtensionPoint;
-    /**
-     * v3.0.0 back-compat alias under the pre-rename type ID
-     * {@code com.onvif.driver.Camera}. Lets existing device profiles deserialise
-     * without manual intervention. Removal scheduled for v4.0.0 — see
-     * {@link com.gaskony.camera.gateway.device.LegacyCameraExtensionPoint} for
-     * the full migration story.
-     */
-    private LegacyCameraExtensionPoint legacyCameraExtensionPoint;
     private Go2RtcManager go2RtcManager;
 
     /**
@@ -82,14 +73,6 @@ public class CameraModuleHook extends AbstractDeviceModuleHook {
             this.cameraExtensionPoint = new CameraExtensionPoint();
         }
         this.cameraExtensionPoint.setGo2RtcManager(go2RtcManager);
-
-        // v3.0.0 back-compat: also register the legacy com.onvif.driver.Camera
-        // type so pre-rename profiles deserialise. See LegacyCameraExtensionPoint
-        // class-level doc for the removal schedule (v4.0.0).
-        if (this.legacyCameraExtensionPoint == null) {
-            this.legacyCameraExtensionPoint = new LegacyCameraExtensionPoint();
-        }
-        this.legacyCameraExtensionPoint.setGo2RtcManager(go2RtcManager);
 
         logger.info("Camera Driver module setup complete (go2rtc launch deferred to startup)");
 
@@ -263,11 +246,9 @@ public class CameraModuleHook extends AbstractDeviceModuleHook {
             logger.warn("cameraExtensionPoint is null in getDeviceExtensionPoints - creating early instance");
             cameraExtensionPoint = new CameraExtensionPoint();
         }
-        if (legacyCameraExtensionPoint == null) {
-            logger.warn("legacyCameraExtensionPoint is null in getDeviceExtensionPoints - creating early instance");
-            legacyCameraExtensionPoint = new LegacyCameraExtensionPoint();
-        }
-        return List.of(cameraExtensionPoint, legacyCameraExtensionPoint);
+        // The pre-3.0.0 alias type com.onvif.driver.Camera was removed in 4.0.0; see the
+        // upgrade note in CHANGELOG.md for moving such devices to com.gaskony.camera.Camera.
+        return List.of(cameraExtensionPoint);
     }
 
     @Override

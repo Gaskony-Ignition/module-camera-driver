@@ -2,7 +2,6 @@ package com.gaskony.camera.gateway.servlet.handlers;
 
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.stream.Go2RtcManager;
 import jakarta.servlet.http.HttpServletRequest;
@@ -37,7 +36,6 @@ class DiagnosticsHandlerTest {
     @Mock GatewayContext gatewayContext;
     @Mock CameraExtensionPoint cameraExtensionPoint;
     @Mock Go2RtcManager go2RtcManager;
-    @Mock AuthenticationManager authManager;
     @Mock RequestContext requestContext;
     @Mock HttpServletRequest httpRequest;
     @Mock HttpServletResponse response;
@@ -50,7 +48,6 @@ class DiagnosticsHandlerTest {
             gatewayContext,
             cameraExtensionPoint,
             go2RtcManager,
-            authManager,
             "2.31.0"
         );
     }
@@ -60,25 +57,7 @@ class DiagnosticsHandlerTest {
     // -----------------------------------------------------------------------
 
     @Test
-    void testHandleAuthStatus_AlwaysReturns200WithAuthenticatedField_WhenAuthenticated() throws Exception {
-        when(authManager.isAuthenticated(requestContext)).thenReturn(true);
-        StringWriter responseBody = new StringWriter();
-        when(response.getWriter()).thenReturn(new PrintWriter(responseBody));
-
-        Object result = handler.handleAuthStatus(requestContext, response);
-
-        assertThat(result).isNull();
-        verify(response).setContentType("application/json");
-        String body = responseBody.toString();
-        assertThat(body).contains("\"authenticated\"");
-        assertThat(body).contains("true");
-        // Must never send a 401 for auth-status
-        verify(response, never()).sendError(eq(401), anyString());
-    }
-
-    @Test
     void testHandleAuthStatus_AlwaysReturns200WithAuthenticatedField_WhenNotAuthenticated() throws Exception {
-        when(authManager.isAuthenticated(requestContext)).thenReturn(false);
         StringWriter responseBody = new StringWriter();
         when(response.getWriter()).thenReturn(new PrintWriter(responseBody));
 
@@ -97,25 +76,9 @@ class DiagnosticsHandlerTest {
     // handleHealthCheck auth tests
     // -----------------------------------------------------------------------
 
-    @Test
-    void testHandleHealthCheck_UnauthenticatedRequest_Returns401() throws Exception {
-        when(authManager.isAuthenticated(requestContext)).thenReturn(false);
-
-        handler.handleHealthCheck(requestContext, response);
-
-        verify(response).sendError(eq(401), anyString());
-    }
 
     // -----------------------------------------------------------------------
     // handleDiagnostics auth tests
     // -----------------------------------------------------------------------
 
-    @Test
-    void testHandleDiagnostics_UnauthenticatedRequest_Returns401() throws Exception {
-        when(authManager.isAuthenticated(requestContext)).thenReturn(false);
-
-        handler.handleDiagnostics(requestContext, response);
-
-        verify(response).sendError(eq(401), anyString());
-    }
 }

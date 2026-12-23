@@ -73,18 +73,44 @@ public final class RateLimiter {
     }
 
     /**
-     * Gets the client IP address from the request, handling proxy headers.
+     * System property listing reverse proxies (exact IP addresses, comma-separated) whose
+     * {@code X-Forwarded-For} / {@code X-Real-IP} headers are believed. Unset by default.
+     */
+    public static final String TRUSTED_PROXIES_PROPERTY = "camera.driver.trustedProxies";
+
+    /**
+     * The address a request came from. Forwarding headers are believed only when the
+     * connection itself comes from a configured trusted proxy: anyone can send
+     * {@code X-Forwarded-For}, and believing it let any caller pick a fresh address per
+     * request and never hit the rate limit.
      */
     public static String getClientIP(HttpServletRequest request) {
+        String remote = request.getRemoteAddr();
+        if (!trustedProxies().contains(remote)) {
+            return remote;
+        }
         String xForwardedFor = request.getHeader("X-Forwarded-For");
         if (xForwardedFor != null && !xForwardedFor.isEmpty()) {
-            return xForwardedFor.split(",")[0].trim();
+            // The proxy appends the address it saw, so the last entry is the one it vouches for.
+            String[] hops = xForwardedFor.split(",");
+            return hops[hops.length - 1].trim();
         }
         String xRealIP = request.getHeader("X-Real-IP");
         if (xRealIP != null && !xRealIP.isEmpty()) {
-            return xRealIP;
+            return xRealIP.trim();
         }
-        return request.getRemoteAddr();
+        return remote;
+    }
+
+    static java.util.Set<String> trustedProxies() {
+        String v = System.getProperty(TRUSTED_PROXIES_PROPERTY, "");
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (String part : v.split(",")) {
+            if (!part.isBlank()) {
+                out.add(part.trim());
+            }
+        }
+        return out;
     }
 
     /** Returns number of IPs currently tracked (for diagnostics). */

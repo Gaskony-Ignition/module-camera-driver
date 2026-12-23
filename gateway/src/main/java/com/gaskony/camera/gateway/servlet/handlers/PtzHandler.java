@@ -1,8 +1,8 @@
 package com.gaskony.camera.gateway.servlet.handlers;
 
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
+import com.inductiveautomation.ignition.gateway.web.session.WebUiSession;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraDevice;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.servlet.RateLimiter;
@@ -19,21 +19,18 @@ import org.json.JSONObject;
  * Routes: /ptz/move, /ptz/stop, /ptz/status
  */
 public class PtzHandler extends BaseHandler {
-
     public PtzHandler(GatewayContext context,
                       CameraExtensionPoint cameraExtensionPoint,
                       Go2RtcManager go2RtcManager,
-                      AuthenticationManager authManager,
                       String moduleVersion) {
-        super(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
+        super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
     }
 
     public Object handleMove(RequestContext requestContext, HttpServletResponse response) throws Exception {
-        // P3-CD: shared AccessControl pattern.
-        if (!requireAuthenticated(requestContext, response)) {
+        if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
         }
-        if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
+        if (!csrfOk(requestContext, response)) {
             return null;
         }
 
@@ -68,11 +65,10 @@ public class PtzHandler extends BaseHandler {
     }
 
     public Object handleStop(RequestContext requestContext, HttpServletResponse response) throws Exception {
-        // P3-CD: shared AccessControl pattern.
-        if (!requireAuthenticated(requestContext, response)) {
+        if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
         }
-        if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
+        if (!csrfOk(requestContext, response)) {
             return null;
         }
 
@@ -99,10 +95,6 @@ public class PtzHandler extends BaseHandler {
     }
 
     public Object handleStatus(RequestContext requestContext, HttpServletResponse response) throws Exception {
-        // P3-CD: shared AccessControl pattern.
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
         if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
         }
@@ -136,6 +128,44 @@ public class PtzHandler extends BaseHandler {
             response.sendError(500, "PTZ status failed: " + e.getMessage());
         }
         return null;
+    }
+
+    /**
+     * Cross-site request forgery check for the PTZ POSTs, which move a physical camera.
+     *
+     * <ul>
+     *   <li>A browser that sends an {@code Origin} must be on the gateway's own origin.</li>
+     *   <li>A caller relying on the gateway web session cookie (which a browser attaches to a
+     *       forged cross-site POST too) must also send that session's CSRF token in
+     *       {@code X-CSRF-Token}, as the gateway's own web UI does.</li>
+     * </ul>
+     * Perspective components prove themselves with {@code X-Camera-Token}, which another site
+     * can neither read nor send, and API-token callers send no cookie, so neither needs more.
+     */
+    static boolean csrfOk(RequestContext ctx, HttpServletResponse response) throws java.io.IOException {
+        jakarta.servlet.http.HttpServletRequest req = ctx.getRequest();
+        String origin = req.getHeader("Origin");
+        if (origin != null && !origin.isEmpty() && !"null".equals(origin)
+            && !com.gaskony.camera.gateway.servlet.CorsManager.isAllowedOrigin(origin, req)) {
+            response.sendError(403, "Cross-origin PTZ request refused");
+            return false;
+        }
+        String cameraToken = req.getHeader(com.gaskony.camera.gateway.auth.SessionTokenStore.HEADER);
+        if (cameraToken != null && !cameraToken.isEmpty()) {
+            return true;
+        }
+        java.util.Optional<? extends WebUiSession> session = WebUiSession.find(ctx);
+        if (session.isPresent()) {
+            String expected = session.get().getCsrfToken();
+            String sent = req.getHeader(WebUiSession.CSRF_TOKEN_HEADER);
+            if (expected == null || sent == null || !java.security.MessageDigest.isEqual(
+                    expected.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    sent.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+                response.sendError(403, "Missing or wrong " + WebUiSession.CSRF_TOKEN_HEADER + " header");
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

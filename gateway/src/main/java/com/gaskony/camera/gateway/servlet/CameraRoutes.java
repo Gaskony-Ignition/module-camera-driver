@@ -5,7 +5,7 @@ import com.inductiveautomation.ignition.gateway.dataroutes.HttpMethod;
 import com.inductiveautomation.ignition.gateway.dataroutes.RouteGroup;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.gaskony.camera.common.CameraDriverPaths;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
+import com.gaskony.camera.gateway.auth.CameraAccess;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.servlet.handlers.DeviceApiHandler;
 import com.gaskony.camera.gateway.servlet.handlers.DiagnosticsHandler;
@@ -20,15 +20,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Route registration for the Camera Driver module.
- * Each route delegates to a focused handler class.
- * Registers routes under /data/camera-driver/*
+ * Route registration for the Camera Driver module, under /data/camera-driver/*.
+ * Each route delegates to a focused handler class and carries its own access rule
+ * ({@link CameraAccess}); only /auth-status and /mse-player.js are open, as they return
+ * nothing about cameras or the gateway.
  */
 public class CameraRoutes {
 
     private static final Logger logger = LoggerFactory.getLogger(CameraRoutes.class);
 
-    private final AuthenticationManager authManager;
     private final SnapshotHandler snapshotHandler;
     private final StreamHandler streamHandler;
     private final DeviceApiHandler deviceApiHandler;
@@ -42,17 +42,14 @@ public class CameraRoutes {
                        CameraExtensionPoint cameraExtensionPoint,
                        Go2RtcManager go2RtcManager,
                        String moduleVersion) {
-        this.authManager = new AuthenticationManager(context);
-        logger.info("AuthenticationManager initialized with account lockout and API key support");
-
-        this.snapshotHandler = new SnapshotHandler(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
-        this.streamHandler = new StreamHandler(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
-        this.deviceApiHandler = new DeviceApiHandler(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
-        this.diagnosticsHandler = new DiagnosticsHandler(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
-        this.gatewayLogHandler = new GatewayLogHandler(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
-        this.pageHandler = new PageHandler(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
-        this.ptzHandler = new PtzHandler(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
-        this.webRtcHandler = new WebRtcHandler(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
+        this.snapshotHandler = new SnapshotHandler(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
+        this.streamHandler = new StreamHandler(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
+        this.deviceApiHandler = new DeviceApiHandler(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
+        this.diagnosticsHandler = new DiagnosticsHandler(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
+        this.gatewayLogHandler = new GatewayLogHandler(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
+        this.pageHandler = new PageHandler(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
+        this.ptzHandler = new PtzHandler(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
+        this.webRtcHandler = new WebRtcHandler(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
     }
 
     /**
@@ -72,14 +69,14 @@ public class CameraRoutes {
             .handler(snapshotHandler::handle)
             .type(RouteGroup.TYPE_OCTET_STREAM)
             .concurrency(64, 16)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.VIEW_CAMERA)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_STREAM)
             .handler(streamHandler::handle)
             .type(RouteGroup.TYPE_OCTET_STREAM)
             .concurrency(64, 16)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.VIEW_CAMERA)
             .mount();
 
         // WebRTC signaling is a short-lived request/response exchange (not a
@@ -94,43 +91,51 @@ public class CameraRoutes {
             .type(RouteGroup.TYPE_OCTET_STREAM)
             .method(HttpMethod.POST)
             .concurrency(64, 16)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.VIEW_CAMERA)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_DEVICES)
             .handler(deviceApiHandler::handleListDevices)
             .type(RouteGroup.TYPE_JSON)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.GATEWAY_READ)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_DEVICE_STATUS)
             .handler(deviceApiHandler::handleDeviceStatus)
             .type(RouteGroup.TYPE_JSON)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.VIEW_CAMERA)
+            .mount();
+
+        // Contacts the camera with its saved credentials, so it needs the gateway's Read
+        // permission; a Perspective component token is not enough.
+        routes.newRoute(CameraDriverPaths.ROUTE_DEVICE_TEST)
+            .handler(deviceApiHandler::handleTestConnection)
+            .type(RouteGroup.TYPE_JSON)
+            .accessControl(CameraAccess.GATEWAY_READ)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_CONNECTION_BROWSER)
             .handler(pageHandler::handleConnectionBrowserPage)
             .type(RouteGroup.TYPE_OCTET_STREAM)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.GATEWAY_READ)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_HEALTH)
             .handler(diagnosticsHandler::handleHealthCheck)
             .type(RouteGroup.TYPE_JSON)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.GATEWAY_READ)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_DIAGNOSTICS)
             .handler(diagnosticsHandler::handleDiagnostics)
             .type(RouteGroup.TYPE_JSON)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.GATEWAY_READ)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_PLAYER)
             .handler(pageHandler::handlePlayerPage)
             .type(RouteGroup.TYPE_OCTET_STREAM)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.GATEWAY_READ)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_AUTH_STATUS)
@@ -142,7 +147,7 @@ public class CameraRoutes {
         routes.newRoute(CameraDriverPaths.ROUTE_LOGS_GATEWAY)
             .handler(gatewayLogHandler::handleGatewayLogs)
             .type(RouteGroup.TYPE_JSON)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.ADMIN)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_MSE_PLAYER_JS)
@@ -155,33 +160,29 @@ public class CameraRoutes {
             .handler(ptzHandler::handleMove)
             .type(RouteGroup.TYPE_JSON)
             .method(HttpMethod.POST)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.CONTROL_CAMERA)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_PTZ_STOP)
             .handler(ptzHandler::handleStop)
             .type(RouteGroup.TYPE_JSON)
             .method(HttpMethod.POST)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.CONTROL_CAMERA)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_PTZ_STATUS)
             .handler(ptzHandler::handleStatus)
             .type(RouteGroup.TYPE_JSON)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.VIEW_CAMERA)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_METRICS)
             .handler(diagnosticsHandler::handleMetrics)
             .type(RouteGroup.TYPE_JSON)
-            .accessControl(AccessControlStrategy.OPEN_ROUTE)
+            .accessControl(CameraAccess.GATEWAY_READ)
             .mount();
 
         logger.info("Camera driver routes mounted under /data/{}", CameraDriverPaths.MOUNT_ALIAS);
-    }
-
-    public AuthenticationManager getAuthenticationManager() {
-        return authManager;
     }
 
     public static void shutdown() {

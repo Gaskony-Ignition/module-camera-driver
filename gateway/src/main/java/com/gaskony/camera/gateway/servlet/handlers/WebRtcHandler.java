@@ -2,7 +2,6 @@ package com.gaskony.camera.gateway.servlet.handlers;
 
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraDevice;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.servlet.RateLimiter;
@@ -36,7 +35,6 @@ import java.nio.charset.StandardCharsets;
  * with go2rtc's status code passed straight through.
  */
 public class WebRtcHandler extends BaseHandler {
-
     // Signaling is a single quick request/response exchange (not a media
     // stream), so timeouts are kept short rather than reusing the longer
     // proxy timeouts used for actual video streaming.
@@ -48,18 +46,12 @@ public class WebRtcHandler extends BaseHandler {
     public WebRtcHandler(GatewayContext context,
                          CameraExtensionPoint cameraExtensionPoint,
                          Go2RtcManager go2RtcManager,
-                         AuthenticationManager authManager,
                          String moduleVersion) {
-        super(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
+        super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
     }
 
     public Object handle(RequestContext requestContext, HttpServletResponse response) throws Exception {
         logger.debug("WebRTC signaling request received");
-
-        // P3-CD: shared AccessControl pattern.
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
 
         if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;

@@ -92,11 +92,7 @@ public class CameraExtensionPoint extends DeviceExtensionPoint<CameraConfig> {
      * Builds the device-connection editor form for the given extension-point
      * type ID.
      *
-     * <p>Shared with {@link LegacyCameraExtensionPoint} so devices still on the
-     * legacy {@code com.onvif.driver.Camera} type get an identical editor and
-     * never fail with "Web UI Component type not found" when edited. Keeping a
-     * single source for the form also means add/edit forms can't drift apart
-     * between the two extension points.</p>
+     * <p>One source for the add and edit forms, so they cannot drift apart.</p>
      */
     static WebUiComponent cameraResourceForm(String typeId) {
         return new ExtensionPointResourceForm(
@@ -115,11 +111,7 @@ public class CameraExtensionPoint extends DeviceExtensionPoint<CameraConfig> {
     }
 
     /**
-     * Shared validation logic used by both {@link CameraExtensionPoint} (new
-     * v3.0.0 type) and {@link LegacyCameraExtensionPoint} (the
-     * {@code com.onvif.driver.Camera} back-compat alias). Pulled out so the
-     * legacy alias enforces the same rules without instantiating a new
-     * extension point per call.
+     * Validation of a Camera device profile.
      */
     static void applyValidation(CameraConfig config, Builder errors) {
         // Validate IP address (required)

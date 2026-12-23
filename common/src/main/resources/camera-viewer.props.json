@@ -8,7 +8,12 @@
     },
     "mode": {
       "type": "string",
-      "enum": ["auto", "webrtc", "mse", "snapshot"],
+      "enum": [
+        "auto",
+        "webrtc",
+        "mse",
+        "snapshot"
+      ],
       "default": "auto",
       "description": "Stream mode: auto (WebRTC, then MSE, then snapshot fallback), webrtc (live only), mse (live only), snapshot (polling only)"
     },
@@ -26,19 +31,44 @@
     },
     "objectFit": {
       "type": "string",
-      "enum": ["contain", "cover", "fill"],
+      "enum": [
+        "contain",
+        "cover",
+        "fill"
+      ],
       "default": "contain",
       "description": "How the video fits the container"
     },
     "showSaveButton": {
       "type": "boolean",
       "default": true,
-      "description": "Show snapshot download button"
+      "description": "Show the snapshot download button (shown with or without the overlay)"
     },
     "showPtzControls": {
       "type": "boolean",
       "default": false,
-      "description": "Show PTZ directional controls (ONVIF cameras with PTZ only)"
+      "description": "Show PTZ controls. They appear only when the camera has ONVIF PTZ; a token that allows PTZ is issued only while this is on."
+    },
+    "status": {
+      "type": "string",
+      "default": "idle",
+      "enum": [
+        "idle",
+        "loading",
+        "streaming",
+        "error"
+      ],
+      "description": "Output: what the viewer is doing now. Written by the component; bind to it, do not set it."
+    },
+    "error": {
+      "type": "string",
+      "default": "",
+      "description": "Output: why the viewer is in error (empty otherwise). Written by the component."
+    },
+    "transport": {
+      "type": "string",
+      "default": "",
+      "description": "Output: the transport in use (webrtc, mse or snapshot; empty when not streaming). Written by the component."
     },
     "style": {
       "$ref": "urn:ignition-schema:schemas/style-properties.schema.json",

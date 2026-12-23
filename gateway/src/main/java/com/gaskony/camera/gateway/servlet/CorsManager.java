@@ -30,22 +30,15 @@ public final class CorsManager {
     }
 
     /**
-     * Validates if the given origin is allowed for CORS requests.
-     * Compares the origin against the gateway's own scheme+host+port.
-     * Localhost is always allowed for development.
+     * True only for the gateway's own origin (scheme://host[:port] as this request reached it).
+     * Nothing else is allowed, localhost included: a page on http://localhost:anything is
+     * any program on the viewer's machine, and with credentials allowed it could read cameras
+     * as the signed-in user.
      */
     public static boolean isAllowedOrigin(String origin, HttpServletRequest request) {
         if (origin == null || origin.isEmpty()) {
             return false;
         }
-
-        // Always allow localhost and loopback for development
-        // Use exact prefix matching to prevent bypass via origins like "http://evil.localhost"
-        if (isLocalhostOrigin(origin)) {
-            return true;
-        }
-
-        // Compare against gateway's own origin (scheme://hostname[:port])
         String scheme = request.getScheme();
         String serverName = request.getServerName();
         int port = request.getServerPort();
@@ -56,17 +49,5 @@ public final class CorsManager {
         }
 
         return origin.equals(gatewayOrigin);
-    }
-
-    /**
-     * Checks if the origin is a valid localhost or loopback address.
-     * Uses exact prefix matching to prevent bypass via crafted origins
-     * like "http://evil.localhost" or "http://127.0.0.1.attacker.com".
-     */
-    private static boolean isLocalhostOrigin(String origin) {
-        return origin.equals("http://localhost") || origin.startsWith("http://localhost:")
-            || origin.equals("https://localhost") || origin.startsWith("https://localhost:")
-            || origin.equals("http://127.0.0.1") || origin.startsWith("http://127.0.0.1:")
-            || origin.equals("https://127.0.0.1") || origin.startsWith("https://127.0.0.1:");
     }
 }

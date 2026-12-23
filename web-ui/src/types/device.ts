@@ -12,8 +12,6 @@ export interface Device {
   model?: string
   firmwareVersion?: string
   serialNumber?: string
-  ip?: string
-  port?: number
   go2rtcRegistered?: boolean
   hasPTZ?: boolean
   profiles: MediaProfile[]
@@ -168,4 +166,12 @@ export interface GridEvent {
   time: string
   camera: string
   message: string
+}
+
+/** Response from GET /data/camera-driver/device/:name/test. */
+export interface ConnectionTest {
+  ok: boolean
+  status: string
+  /** ok is null when a method could not be checked. */
+  results: { method: string; ok: boolean | null; detail: string }[]
 }

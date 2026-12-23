@@ -3,9 +3,11 @@ package com.gaskony.camera.common;
 import com.inductiveautomation.ignition.common.jsonschema.JsonSchema;
 import com.inductiveautomation.perspective.common.api.BrowserResource;
 import com.inductiveautomation.perspective.common.api.ComponentDescriptor;
+import com.inductiveautomation.perspective.common.api.ComponentEventDescriptor;
 import com.inductiveautomation.perspective.common.api.ComponentDescriptorImpl;
 
 import javax.swing.ImageIcon;
+import java.util.List;
 import java.awt.image.BufferedImage;
 import java.util.Set;
 
@@ -44,6 +46,16 @@ public class CameraComponents {
     private static final BufferedImage CAMERA_ICON = createCameraIcon();
     private static final BufferedImage GRID_ICON = createGridIcon();
 
+    private static final JsonSchema STATUS_EVENT_SCHEMA = schema(
+        "{\"type\":\"object\",\"properties\":{\"status\":{\"type\":\"string\"},"
+            + "\"error\":{\"type\":\"string\"},\"transport\":{\"type\":\"string\"}}}");
+    private static final JsonSchema ERROR_EVENT_SCHEMA = schema(
+        "{\"type\":\"object\",\"properties\":{\"error\":{\"type\":\"string\"}}}");
+
+    private static JsonSchema schema(String json) {
+        return JsonSchema.parse(new java.io.ByteArrayInputStream(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
     public static final ComponentDescriptor VIEWER_DESCRIPTOR = ComponentDescriptorImpl.ComponentBuilder.newBuilder()
         .setPaletteCategory("Camera Driver")
         .setId(VIEWER_ID)
@@ -55,6 +67,11 @@ public class CameraComponents {
             CAMERA_ICON, null)
         .setDefaultMetaName("CameraViewer")
         .setResources(BROWSER_RESOURCES)
+        .setEvents(List.of(
+            new ComponentEventDescriptor("onStatusChange",
+                "Fired when the viewer's status, error or transport changes.", STATUS_EVENT_SCHEMA),
+            new ComponentEventDescriptor("onError",
+                "Fired when the viewer goes into error (camera unreachable, refused, no token).", ERROR_EVENT_SCHEMA)))
         .build();
 
     public static final ComponentDescriptor GRID_DESCRIPTOR = ComponentDescriptorImpl.ComponentBuilder.newBuilder()

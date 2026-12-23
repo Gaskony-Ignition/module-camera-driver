@@ -33,3 +33,31 @@ export async function apiPost<T>(url: string, body: unknown): Promise<T> {
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.json() as Promise<T>
 }
+
+let csrfPromise: Promise<string | null> | null = null
+
+/**
+ * The gateway web session's CSRF token. The gateway's own web UI reads it from
+ * GET /data/app/session (field csrfToken) and sends it as X-CSRF-Token on every write; the
+ * module's PTZ POSTs require the same when the caller is signed in with the session cookie.
+ */
+function csrfToken(): Promise<string | null> {
+  if (!csrfPromise) {
+    csrfPromise = fetch('/data/app/session', { credentials: 'same-origin' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(j => (j && typeof j.csrfToken === 'string' ? j.csrfToken : null))
+      .catch(() => null)
+  }
+  return csrfPromise
+}
+
+/** Headers for a state-changing request to the module's routes (the CSRF token). */
+export async function gatewayWriteHeaders(): Promise<Record<string, string>> {
+  const token = await csrfToken()
+  return token ? { 'X-CSRF-Token': token } : {}
+}
+
+/** Forget the cached token (after a 403, when the session may have been renewed). */
+export function resetCsrfToken(): void {
+  csrfPromise = null
+}

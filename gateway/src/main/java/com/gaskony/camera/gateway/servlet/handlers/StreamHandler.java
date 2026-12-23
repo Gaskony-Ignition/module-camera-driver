@@ -3,10 +3,11 @@ package com.gaskony.camera.gateway.servlet.handlers;
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.gaskony.camera.common.DeviceStatus;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraDevice;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.servlet.CorsManager;
+import com.gaskony.camera.gateway.util.CameraHttp;
+import com.gaskony.camera.gateway.util.CredentialUtil;
 import com.gaskony.camera.gateway.servlet.RateLimiter;
 import com.gaskony.camera.gateway.stream.Go2RtcManager;
 import com.gaskony.camera.gateway.util.ValidationUtil;
@@ -39,7 +40,6 @@ import java.util.concurrent.atomic.AtomicLong;
  * URL: /data/camera-driver/stream?device=DeviceName&profile=ProfileToken&fps=10
  */
 public class StreamHandler extends BaseHandler {
-
     private static final String BOUNDARY = "camera-stream-boundary";
     private static final int MAX_CONSECUTIVE_STREAM_ERRORS = 5;
     private static final int MAX_CONCURRENT_STREAMS = 20;
@@ -187,9 +187,8 @@ public class StreamHandler extends BaseHandler {
     public StreamHandler(GatewayContext context,
                          CameraExtensionPoint cameraExtensionPoint,
                          Go2RtcManager go2RtcManager,
-                         AuthenticationManager authManager,
                          String moduleVersion) {
-        super(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
+        super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
     }
 
     public static int getActiveStreams() {
@@ -217,11 +216,6 @@ public class StreamHandler extends BaseHandler {
 
     public Object handle(RequestContext requestContext, HttpServletResponse response) throws Exception {
         logger.debug("Stream request received");
-
-        // P3-CD: shared AccessControl pattern.
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
 
         if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
@@ -296,7 +290,7 @@ public class StreamHandler extends BaseHandler {
                 logger.info("Streaming via go2rtc MP4 for device: {}", deviceName);
                 String go2rtcMp4Url = go2RtcManager.getStreamMp4Url(deviceName);
                 CorsManager.setStreamingHeaders(response, origin, requestContext.getRequest());
-                int result = proxyStream(go2rtcMp4Url, response, deviceName, startTime);
+                int result = proxyStream(go2rtcMp4Url, null, response, deviceName, startTime);
                 if (result == PROXY_STREAMED) {
                     return null;
                 }
@@ -310,7 +304,7 @@ public class StreamHandler extends BaseHandler {
                 sourceConfigured = true;
                 logger.info("Streaming native MJPEG for device: {}", deviceName);
                 CorsManager.setStreamingHeaders(response, origin, requestContext.getRequest());
-                int result = proxyStream(mjpegUrl, response, deviceName, startTime);
+                int result = proxyStream(mjpegUrl, device, response, deviceName, startTime);
                 if (result == PROXY_STREAMED) {
                     return null;
                 }
@@ -462,7 +456,12 @@ public class StreamHandler extends BaseHandler {
      *         be reached, returned no body, or was refused because the
      *         abandoned-writer ceiling ({@link #MAX_ABANDONED_WRITERS}) was reached.
      */
-    private int proxyStream(String sourceUrl, HttpServletResponse response,
+    /*
+     * camera == null: the source is the bundled go2rtc, which needs its API credentials.
+     * camera != null: the source is the camera itself; its credentials (host-scoped) and its
+     * TLS setting apply, as for every other request to a camera.
+     */
+    private int proxyStream(String sourceUrl, CameraDevice camera, HttpServletResponse response,
                             String deviceName, long startTime) {
         int abandonedNow = ABANDONED_WRITER_COUNT.get();
         if (abandonedNow >= MAX_ABANDONED_WRITERS) {
@@ -484,12 +483,20 @@ public class StreamHandler extends BaseHandler {
             .setConnectTimeout(Timeout.ofMilliseconds(5000))
             .build();
 
-        try (CloseableHttpClient proxyClient = HttpClientBuilder.create()
+        try (CloseableHttpClient proxyClient = camera != null
+                ? CameraHttp.build(camera.getConfig().advanced().sslValidationMode(), 30000,
+                    camera.getConfig().connection().username(),
+                    CredentialUtil.resolvePassword(context, camera.getConfig().connection().password()),
+                    camera.credentialHosts(), true)
+                : HttpClientBuilder.create()
                 .setConnectionManager(PoolingHttpClientConnectionManagerBuilder.create()
                     .setDefaultConnectionConfig(connectionConfig)
                     .build())
                 .setDefaultRequestConfig(proxyConfig).build()) {
             HttpGet request = new HttpGet(sourceUrl);
+            if (camera == null && go2RtcManager != null) {
+                go2RtcManager.applyApiAuth(request);
+            }
             try (CloseableHttpResponse upstream = proxyClient.execute(request)) {
                 int statusCode = upstream.getCode();
                 if (statusCode != 200) {

@@ -3,7 +3,6 @@ package com.gaskony.camera.gateway.servlet.handlers;
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.gaskony.camera.common.DeviceStatus;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraDevice;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.onvif.DeviceInformation;
@@ -55,7 +54,6 @@ class DeviceApiHandlerTest {
     @Mock GatewayContext gatewayContext;
     @Mock CameraExtensionPoint cameraExtensionPoint;
     @Mock Go2RtcManager go2RtcManager;
-    @Mock AuthenticationManager authManager;
     @Mock RequestContext requestContext;
     @Mock HttpServletResponse response;
     @Mock CameraDevice device;
@@ -72,11 +70,8 @@ class DeviceApiHandlerTest {
             gatewayContext,
             cameraExtensionPoint,
             go2RtcManager,
-            authManager,
             "3.1.6"
         );
-
-        when(authManager.isAuthenticated(requestContext)).thenReturn(true);
 
         responseBody = new StringWriter();
         when(response.getWriter()).thenReturn(new PrintWriter(responseBody));

@@ -7,10 +7,10 @@ import {
     PropertyTree,
     SizeObject,
 } from '@inductiveautomation/perspective-client';
-import { useCameraStream, saveSnapshot } from './CameraViewer';
+import { useCameraStream, useTokenForProps, saveSnapshot } from './CameraViewer';
 import { StreamMode } from '../types';
 import { CAMERA_THEME } from '../theme';
-import { CameraAuthDelegate } from '../cameraAuth';
+import { CameraAuthDelegate, TokenHolder, holderOf } from '../cameraAuth';
 
 export const CAMERA_GRID_TYPE = 'cam.display.camera-grid';
 
@@ -100,6 +100,16 @@ const cellStyles = {
         textAlign: 'center' as const,
         fontSize: '11px',
     },
+    retryBtn: {
+        marginTop: 6,
+        background: 'rgba(255,255,255,0.12)',
+        border: `1px solid ${CAMERA_THEME.textMuted}`,
+        color: CAMERA_THEME.text,
+        fontSize: '11px',
+        padding: '2px 10px',
+        borderRadius: 4,
+        cursor: 'pointer',
+    },
     placeholder: {
         width: '100%',
         height: '100%',
@@ -116,16 +126,17 @@ const cellStyles = {
     },
 };
 
-function CameraCell({ deviceName, mode, snapshotInterval, showOverlay, showSaveButton }: {
+function CameraCell({ deviceName, mode, snapshotInterval, showOverlay, showSaveButton, holder }: {
     deviceName: string;
     mode: StreamMode;
     snapshotInterval: number;
     showOverlay: boolean;
     showSaveButton: boolean;
+    holder: TokenHolder;
 }) {
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const imgRef = useRef<HTMLImageElement | null>(null);
-    const { status, error, activeMode } = useCameraStream(deviceName, mode, snapshotInterval, videoRef, imgRef);
+    const { status, error, activeMode, retry } = useCameraStream(deviceName, mode, snapshotInterval, videoRef, imgRef, holder);
 
     return (
         <div style={cellStyles.container}>
@@ -149,8 +160,9 @@ function CameraCell({ deviceName, mode, snapshotInterval, showOverlay, showSaveB
             )}
 
             {status === 'error' && (
-                <div style={cellStyles.centerOverlay}>
+                <div style={{ ...cellStyles.centerOverlay, flexDirection: 'column' }} role="alert">
                     <div style={cellStyles.errorText}>{error}</div>
+                    <button style={cellStyles.retryBtn} onClick={retry} aria-label="Retry">Retry</button>
                 </div>
             )}
 
@@ -163,7 +175,7 @@ function CameraCell({ deviceName, mode, snapshotInterval, showOverlay, showSaveB
                     {showSaveButton && (
                         <button
                             style={cellStyles.saveBtn}
-                            onClick={() => saveSnapshot(deviceName, activeMode, imgRef)}
+                            onClick={() => saveSnapshot(deviceName, activeMode, imgRef, holder)}
                             title="Save snapshot"
                             aria-label="Save snapshot"
                         >
@@ -187,6 +199,10 @@ function CameraGridComponent(props: CameraGridProps) {
         showSaveButtons = true,
         gap = 2,
     } = props.props;
+
+    const holder = holderOf(props.store);
+    // The token covers exactly the listed cameras, so a new list needs a new token.
+    useTokenForProps(props.store, cameras.join('|'));
 
     const cols = Math.max(1, Math.min(4, columns));
     const rws = Math.max(1, Math.min(4, rows));
@@ -216,6 +232,7 @@ function CameraGridComponent(props: CameraGridProps) {
                         snapshotInterval={snapshotInterval}
                         showOverlay={showOverlays}
                         showSaveButton={showSaveButtons}
+                        holder={holder}
                     />
                 ) : (
                     <div style={cellStyles.placeholder}>Empty</div>

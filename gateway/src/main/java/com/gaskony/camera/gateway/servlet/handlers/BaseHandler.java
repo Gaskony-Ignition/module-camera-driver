@@ -1,42 +1,36 @@
 package com.gaskony.camera.gateway.servlet.handlers;
 
-import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
-import com.gaskony.camera.gateway.auth.AccessControl;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraDevice;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.stream.Go2RtcManager;
-import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
 
 /**
  * Abstract base class for all Camera Driver route handlers.
- * Provides shared dependencies, authentication, and device-lookup helpers.
+ * Provides shared dependencies and device-lookup helpers.
+ *
+ * <p>Handlers do no authorisation of their own: each route is mounted with a
+ * {@link com.gaskony.camera.gateway.auth.CameraAccess} strategy, so the gateway has already
+ * answered 401/403 before a handler runs.</p>
  */
 public abstract class BaseHandler {
-
     protected static final Logger logger = LoggerFactory.getLogger(BaseHandler.class);
-    protected static final boolean REQUIRE_AUTHENTICATION = true;
 
     protected final GatewayContext context;
     protected final CameraExtensionPoint cameraExtensionPoint;
     protected final Go2RtcManager go2RtcManager;
-    protected final AuthenticationManager authManager;
     protected final String moduleVersion;
 
     protected BaseHandler(GatewayContext context,
                           CameraExtensionPoint cameraExtensionPoint,
                           Go2RtcManager go2RtcManager,
-                          AuthenticationManager authManager,
                           String moduleVersion) {
         this.context = context;
         this.cameraExtensionPoint = cameraExtensionPoint;
         this.go2RtcManager = go2RtcManager;
-        this.authManager = authManager;
         this.moduleVersion = moduleVersion;
     }
 
@@ -45,46 +39,6 @@ public abstract class BaseHandler {
      */
     protected CameraDevice findDevice(String deviceName) {
         return cameraExtensionPoint != null ? cameraExtensionPoint.getDevice(deviceName) : null;
-    }
-
-    /**
-     * Checks if the request has valid authentication.
-     *
-     * <p>Retained for backward compatibility with existing handlers.
-     * New code should prefer {@link #requireAuthenticated(RequestContext, HttpServletResponse)}
-     * (the P3-CD shared-pattern entry point), which both checks and writes
-     * the 401 in a single call.</p>
-     */
-    protected boolean isAuthenticated(RequestContext requestContext) {
-        if (!REQUIRE_AUTHENTICATION) {
-            return true;
-        }
-        return authManager.isAuthenticated(requestContext);
-    }
-
-    /**
-     * Validates that the request is authenticated and writes a 401 if not.
-     *
-     * <p>This is the P3-CD migration entry point — see
-     * {@link AccessControl#requireAuthenticated} and
-     * /modules/.review/FINAL_REVIEW.md §5 P3. Returns {@code true} if the
-     * caller can proceed; {@code false} if the 401 has already been
-     * written and the caller should return without further work.</p>
-     *
-     * @param requestContext the route request context
-     * @param response       the response to write the 401 to on failure
-     * @return {@code true} when authenticated, {@code false} otherwise
-     */
-    protected boolean requireAuthenticated(RequestContext requestContext,
-                                           HttpServletResponse response) throws IOException {
-        return AccessControl.requireAuthenticated(authManager, requestContext, response);
-    }
-
-    /**
-     * Sends an authentication required error response.
-     */
-    protected void sendAuthenticationRequired(HttpServletResponse response) throws IOException {
-        response.sendError(401, "Authentication required. Please log in to the Ignition Gateway or provide an API key.");
     }
 
     /**

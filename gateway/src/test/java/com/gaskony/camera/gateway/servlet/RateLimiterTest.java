@@ -11,6 +11,7 @@ import java.lang.reflect.Field;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 /**
@@ -35,44 +36,41 @@ class RateLimiterTest {
     // -----------------------------------------------------------------------
 
     @Test
-    void testGetClientIP_XForwardedForHeader_ReturnsFirstIp() {
-        when(request.getHeader("X-Forwarded-For")).thenReturn("1.2.3.4, 5.6.7.8");
-
-        String ip = RateLimiter.getClientIP(request);
-
-        assertThat(ip).isEqualTo("1.2.3.4");
-    }
-
-    @Test
-    void testGetClientIP_XRealIpHeader_ReturnsXRealIp() {
-        when(request.getHeader("X-Forwarded-For")).thenReturn(null);
-        when(request.getHeader("X-Real-IP")).thenReturn("9.10.11.12");
-
-        String ip = RateLimiter.getClientIP(request);
-
-        assertThat(ip).isEqualTo("9.10.11.12");
-    }
-
-    @Test
-    void testGetClientIP_NoProxyHeaders_ReturnsRemoteAddr() {
-        when(request.getHeader("X-Forwarded-For")).thenReturn(null);
-        when(request.getHeader("X-Real-IP")).thenReturn(null);
+    void testGetClientIP_UntrustedRemote_IgnoresForwardingHeaders() {
+        // Anyone can send X-Forwarded-For; believing it let a caller dodge the rate limit.
+        System.clearProperty(RateLimiter.TRUSTED_PROXIES_PROPERTY);
         when(request.getRemoteAddr()).thenReturn("192.168.1.100");
+        lenient().when(request.getHeader("X-Forwarded-For")).thenReturn("1.2.3.4");
+        lenient().when(request.getHeader("X-Real-IP")).thenReturn("9.10.11.12");
 
-        String ip = RateLimiter.getClientIP(request);
-
-        assertThat(ip).isEqualTo("192.168.1.100");
+        assertThat(RateLimiter.getClientIP(request)).isEqualTo("192.168.1.100");
     }
 
     @Test
-    void testGetClientIP_XForwardedForEmpty_FallsThrough() {
-        when(request.getHeader("X-Forwarded-For")).thenReturn("");
-        when(request.getHeader("X-Real-IP")).thenReturn(null);
-        when(request.getRemoteAddr()).thenReturn("10.0.0.1");
+    void testGetClientIP_TrustedProxy_UsesLastForwardedHop() {
+        System.setProperty(RateLimiter.TRUSTED_PROXIES_PROPERTY, "10.0.0.5, 10.0.0.6");
+        try {
+            when(request.getRemoteAddr()).thenReturn("10.0.0.5");
+            when(request.getHeader("X-Forwarded-For")).thenReturn("6.6.6.6, 1.2.3.4");
 
-        String ip = RateLimiter.getClientIP(request);
+            assertThat(RateLimiter.getClientIP(request)).isEqualTo("1.2.3.4");
+        } finally {
+            System.clearProperty(RateLimiter.TRUSTED_PROXIES_PROPERTY);
+        }
+    }
 
-        assertThat(ip).isEqualTo("10.0.0.1");
+    @Test
+    void testGetClientIP_TrustedProxy_FallsBackToXRealIp() {
+        System.setProperty(RateLimiter.TRUSTED_PROXIES_PROPERTY, "10.0.0.5");
+        try {
+            when(request.getRemoteAddr()).thenReturn("10.0.0.5");
+            when(request.getHeader("X-Forwarded-For")).thenReturn(null);
+            when(request.getHeader("X-Real-IP")).thenReturn("9.10.11.12");
+
+            assertThat(RateLimiter.getClientIP(request)).isEqualTo("9.10.11.12");
+        } finally {
+            System.clearProperty(RateLimiter.TRUSTED_PROXIES_PROPERTY);
+        }
     }
 
     // -----------------------------------------------------------------------

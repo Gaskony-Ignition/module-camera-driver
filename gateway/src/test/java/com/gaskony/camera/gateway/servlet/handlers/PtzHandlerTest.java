@@ -1,6 +1,5 @@
 package com.gaskony.camera.gateway.servlet.handlers;
 
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraDevice;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.onvif.ONVIFClient;
@@ -47,7 +46,6 @@ class PtzHandlerTest {
     @Mock GatewayContext gatewayContext;
     @Mock CameraExtensionPoint cameraExtensionPoint;
     @Mock Go2RtcManager go2RtcManager;
-    @Mock AuthenticationManager authManager;
     @Mock RequestContext requestContext;
     @Mock HttpServletRequest httpRequest;
     @Mock HttpServletResponse response;
@@ -59,11 +57,14 @@ class PtzHandlerTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        handler = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, authManager, "4.0.0");
-
-        when(authManager.isAuthenticated(requestContext)).thenReturn(true);
+        handler = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0");
         when(requestContext.getRequest()).thenReturn(httpRequest);
         when(httpRequest.getRemoteAddr()).thenReturn("10.9.8.7");
+        // A Perspective component's token satisfies the CSRF check (see csrf tests below).
+        when(httpRequest.getHeader("X-Camera-Token")).thenReturn("component-token");
+        when(httpRequest.getScheme()).thenReturn("http");
+        when(httpRequest.getServerName()).thenReturn("gw.example");
+        when(httpRequest.getServerPort()).thenReturn(8088);
 
         body = new StringWriter();
         when(response.getWriter()).thenReturn(new PrintWriter(body));
@@ -75,36 +76,35 @@ class PtzHandlerTest {
         when(device.getDefaultProfileToken()).thenReturn(PROFILE);
     }
 
-    // ---- authentication ---------------------------------------------------
+    // ---- cross-site request forgery --------------------------------------
 
     @Test
-    void unauthenticatedMove_Returns401_AndNeverMovesCamera() throws Exception {
-        when(authManager.isAuthenticated(requestContext)).thenReturn(false);
+    void move_FromAnotherOrigin_Returns403_AndNeverMovesCamera() throws Exception {
+        when(httpRequest.getHeader("Origin")).thenReturn("http://evil.example");
 
         handler.handleMove(requestContext, response);
 
-        verify(response).sendError(eq(401), anyString());
-        verifyNoInteractions(onvifClient);
+        verify(response).sendError(eq(403), anyString());
+        verify(onvifClient, never()).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
     }
 
     @Test
-    void unauthenticatedStop_Returns401_AndNeverStopsCamera() throws Exception {
-        when(authManager.isAuthenticated(requestContext)).thenReturn(false);
+    void stop_FromAnotherOrigin_Returns403() throws Exception {
+        when(httpRequest.getHeader("Origin")).thenReturn("http://localhost:3000");
 
         handler.handleStop(requestContext, response);
 
-        verify(response).sendError(eq(401), anyString());
-        verifyNoInteractions(onvifClient);
+        verify(response).sendError(eq(403), anyString());
+        verify(onvifClient, never()).ptzStop(anyString());
     }
 
     @Test
-    void unauthenticatedStatus_Returns401() throws Exception {
-        when(authManager.isAuthenticated(requestContext)).thenReturn(false);
+    void move_FromGatewayOrigin_IsAllowed() throws Exception {
+        when(httpRequest.getHeader("Origin")).thenReturn("http://gw.example:8088");
 
-        handler.handleStatus(requestContext, response);
+        handler.handleMove(requestContext, response);
 
-        verify(response).sendError(eq(401), anyString());
-        verifyNoInteractions(onvifClient);
+        verify(onvifClient).continuousMove(eq(PROFILE), anyDouble(), anyDouble(), anyDouble());
     }
 
     // ---- bad input --------------------------------------------------------

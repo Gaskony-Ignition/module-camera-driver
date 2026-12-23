@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Camera, RefreshCw, ImageIcon, Play, Copy } from 'lucide-react'
+import { Camera, RefreshCw, ImageIcon, Play, Copy, Activity } from 'lucide-react'
 import PageHeader from './PageHeader'
 import InlineStream from './InlineStream'
 import { API_ENDPOINTS } from '../constants/api'
-import { apiGet } from '../utils/apiClient'
-import type { Device, DevicesResponse } from '../types/device'
+import { apiFetch, apiGet } from '../utils/apiClient'
+import { copyText } from '../utils/copyText'
+import type { ConnectionTest, Device, DevicesResponse } from '../types/device'
 import './CamerasView.css'
 
 interface CamerasViewProps {
@@ -67,9 +68,21 @@ function CamerasView({ onViewChange: _onViewChange }: CamerasViewProps) {
   }, [])
 
   const handleCopyUri = useCallback((uri: string) => {
-    navigator.clipboard.writeText(uri).catch(() => {
-      // Clipboard write failed — silently ignore
-    })
+    copyText(uri)
+  }, [])
+
+  const [tests, setTests] = useState<Record<string, ConnectionTest | 'running'>>({})
+  const handleTest = useCallback(async (deviceName: string) => {
+    setTests(prev => ({ ...prev, [deviceName]: 'running' }))
+    try {
+      // The camera is contacted for real, which can take a while per method.
+      const res = await apiFetch(API_ENDPOINTS.deviceTest(deviceName), { timeout: 60000 })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const result = await res.json() as ConnectionTest
+      setTests(prev => ({ ...prev, [deviceName]: result }))
+    } catch (e) {
+      setTests(prev => ({ ...prev, [deviceName]: { ok: false, status: '', results: [{ method: 'Test', ok: false, detail: (e as Error).message }] } }))
+    }
   }, [])
 
   const handleCloseStream = useCallback(() => {
@@ -78,7 +91,7 @@ function CamerasView({ onViewChange: _onViewChange }: CamerasViewProps) {
 
   const getStatusBadgeClass = (status: string): string => {
     if (status === 'Running') return 'badge-running'
-    if (status.toLowerCase().includes('error')) return 'badge-error'
+    if (status.toLowerCase().startsWith('error')) return 'badge-error'
     return 'badge-other'
   }
 
@@ -151,10 +164,34 @@ function CamerasView({ onViewChange: _onViewChange }: CamerasViewProps) {
                   {device.type === 'onvif' ? 'ONVIF' : 'Generic'}
                 </span>
               </div>
-              <span className={`device-card-badge ${getStatusBadgeClass(device.status)}`}>
-                {device.status}
+              <span className="device-card-header-right">
+                <button
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => handleTest(device.name)}
+                  disabled={tests[device.name] === 'running'}
+                  title="Try each connection method now"
+                >
+                  <Activity size={12} />
+                  {tests[device.name] === 'running' ? 'Testing...' : 'Test connection'}
+                </button>
+                <span className={`device-card-badge ${getStatusBadgeClass(device.status)}`}>
+                  {device.status}
+                </span>
               </span>
             </div>
+
+            {tests[device.name] && tests[device.name] !== 'running' && (
+              <ul className="connection-test" aria-label={`Connection test for ${device.name}`}>
+                {(tests[device.name] as ConnectionTest).results.map(r => (
+                  <li key={r.method} className={r.ok === true ? 'test-ok' : r.ok === false ? 'test-fail' : 'test-unknown'}>
+                    <strong>{r.method}</strong>: {r.ok === true ? 'OK' : r.ok === false ? 'Failed' : 'Not checked'} - {r.detail}
+                  </li>
+                ))}
+                {(tests[device.name] as ConnectionTest).results.length === 0 && (
+                  <li className="test-unknown">No connection method is switched on for this device.</li>
+                )}
+              </ul>
+            )}
 
             <div className="device-card-body">
               {(device.manufacturer || device.model || device.firmwareVersion || device.serialNumber) && (
@@ -181,14 +218,6 @@ function CamerasView({ onViewChange: _onViewChange }: CamerasViewProps) {
                     <div className="meta-item">
                       <div className="meta-item-label">Serial</div>
                       <div className="meta-item-value">{device.serialNumber}</div>
-                    </div>
-                  )}
-                  {device.ip && (
-                    <div className="meta-item">
-                      <div className="meta-item-label">Address</div>
-                      <div className="meta-item-value">
-                        {device.ip}{device.port ? `:${device.port}` : ''}
-                      </div>
                     </div>
                   )}
                 </div>

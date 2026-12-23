@@ -1,7 +1,8 @@
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Square, ZoomIn, ZoomOut } from 'lucide-react'
 import { API_ENDPOINTS } from '../constants/api'
 import { showToast } from './Toast'
+import { apiFetch, gatewayWriteHeaders, resetCsrfToken } from '../utils/apiClient'
 import './PtzPad.css'
 
 interface PtzPadProps {
@@ -12,51 +13,60 @@ interface PtzPadProps {
 const PAN_TILT_SPEED = 0.5
 const ZOOM_SPEED = 0.5
 
+/** A held button repeats its move this often; the camera stops by itself 5 s after the last. */
+const REPEAT_MS = 2000
+
 /**
  * Compact PTZ (pan/tilt/zoom) overlay for the gateway Cameras view.
  *
- * Press-and-hold semantics: pressing a directional/zoom button fires one
- * continuous-move command; releasing (mouse up/leave or touch end) fires stop.
- * Commands are fire-and-forget — the only feedback surfaced to the admin is a
- * one-time toast if the very first command of this mount fails outright
- * (e.g. device has no PTZ, or the ONVIF client isn't initialised yet).
+ * Press-and-hold: pressing a directional/zoom button sends a continuous move and repeats it
+ * while held (the camera stops itself if the repeats stop arriving); releasing sends stop.
+ * Every failed command is reported, at most one toast per two seconds so a held button that
+ * keeps failing does not bury the screen.
  */
 function PtzPad({ deviceName }: PtzPadProps) {
-  const firstCommandSettled = useRef(false)
+  const held = useRef<number | null>(null)
+  const lastToast = useRef(0)
 
-  const reportFirstFailure = useCallback((status: number) => {
-    if (firstCommandSettled.current) return
-    firstCommandSettled.current = true
-    showToast(`PTZ command failed (HTTP ${status})`, 'error')
+  const report = useCallback((message: string) => {
+    const now = Date.now()
+    if (now - lastToast.current < 2000) return
+    lastToast.current = now
+    showToast(message, 'error')
   }, [])
 
-  const reportFirstSuccess = useCallback(() => {
-    firstCommandSettled.current = true
+  const post = useCallback((url: string) => {
+    gatewayWriteHeaders()
+      .then(headers => apiFetch(url, { method: 'POST', headers }))
+      .then(async response => {
+        if (response.status === 403) resetCsrfToken()
+        if (!response.ok) {
+          const text = (await response.text().catch(() => '')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+          report(`PTZ command failed (HTTP ${response.status})${text ? `: ${text.slice(0, 160)}` : ''}`)
+        }
+      })
+      .catch((e: unknown) => report(`PTZ command failed: ${e instanceof Error ? e.message : String(e)}`))
+  }, [report])
+
+  const clearHold = useCallback(() => {
+    if (held.current !== null) {
+      window.clearInterval(held.current)
+      held.current = null
+    }
   }, [])
+  useEffect(() => clearHold, [clearHold])
 
   const move = useCallback((pan: number, tilt: number, zoom: number) => {
-    fetch(API_ENDPOINTS.ptzMove(deviceName, pan, tilt, zoom), {
-      method: 'POST',
-      credentials: 'include',
-    }).then(response => {
-      if (response.ok) {
-        reportFirstSuccess()
-      } else {
-        reportFirstFailure(response.status)
-      }
-    }).catch(() => {
-      // Fire-and-forget PTZ command — network errors are not surfaced per-press.
-    })
-  }, [deviceName, reportFirstFailure, reportFirstSuccess])
+    clearHold()
+    const url = API_ENDPOINTS.ptzMove(deviceName, pan, tilt, zoom)
+    post(url)
+    held.current = window.setInterval(() => post(url), REPEAT_MS)
+  }, [deviceName, post, clearHold])
 
   const stop = useCallback(() => {
-    fetch(API_ENDPOINTS.ptzStop(deviceName), {
-      method: 'POST',
-      credentials: 'include',
-    }).catch(() => {
-      // Fire-and-forget PTZ stop.
-    })
-  }, [deviceName])
+    clearHold()
+    post(API_ENDPOINTS.ptzStop(deviceName))
+  }, [deviceName, post, clearHold])
 
   const press = useCallback((pan: number, tilt: number, zoom: number) =>
     (e: React.MouseEvent | React.TouchEvent) => {
@@ -66,7 +76,8 @@ function PtzPad({ deviceName }: PtzPadProps) {
 
   const release = useCallback((e: React.MouseEvent | React.TouchEvent) => {
     e.preventDefault()
-    stop()
+    // Leaving a button that was never pressed is not a release.
+    if (held.current !== null) stop()
   }, [stop])
 
   // Enter/Space mirror the mouse/touch hold: a native <button> is already in

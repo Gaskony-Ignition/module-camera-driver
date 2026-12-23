@@ -1,26 +1,35 @@
 package com.gaskony.camera.gateway.perspective;
 
+import com.gaskony.camera.common.CameraComponents;
 import com.gaskony.camera.gateway.auth.SessionTokenStore;
+import com.inductiveautomation.ignition.common.gson.JsonArray;
+import com.inductiveautomation.ignition.common.gson.JsonElement;
 import com.inductiveautomation.ignition.common.gson.JsonObject;
+import com.inductiveautomation.perspective.common.api.PropertyType;
 import com.inductiveautomation.perspective.gateway.api.Component;
 import com.inductiveautomation.perspective.gateway.api.ComponentModelDelegate;
+import com.inductiveautomation.perspective.gateway.api.Session;
+import com.inductiveautomation.perspective.gateway.api.WebAuthStatus;
 import com.inductiveautomation.perspective.gateway.messages.EventFiredMsg;
+
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /**
  * Gateway-side delegate for the camera Perspective components (Camera Viewer / Camera Grid).
  *
- * <p>An instance is created by the Perspective runtime for each rendered camera component,
- * running inside that component's authenticated Perspective session. Its only job is to hand
- * the browser a short-lived {@link SessionTokenStore} token, which the component then sends on
- * its {@code fetch()} calls to {@code /data/camera-driver/*}. This lets Perspective view the
- * gateway's cameras with no API key and no user configuration — exactly "just reference the
- * camera". Because the delegate exists only for a live component in a real session, issuing the
- * token requires no further check: the session is the authorisation.</p>
+ * <p>One instance exists per rendered component. It hands the browser a {@link SessionTokenStore}
+ * token that the component sends on its {@code /data/camera-driver/*} requests. The token is
+ * issued only when the Perspective session is signed in, covers only the camera(s) the component
+ * shows right now, allows PTZ only for a Camera Viewer with {@code showPtzControls} on, stops
+ * working when the session signs out, and is revoked when the component shuts down.</p>
  *
  * <p>Event protocol (names shared with the client-side {@code CameraAuthDelegate}):</p>
  * <ul>
- *   <li>client &rarr; gateway: {@code "camera-auth-request"} (no payload) — issue/refresh a token</li>
- *   <li>gateway &rarr; client: {@code "camera-auth-token"} {@code { token, ttlMs }}</li>
+ *   <li>client &rarr; gateway: {@code "camera-auth-request"} (no payload): issue or refresh a
+ *       token for the component's current properties</li>
+ *   <li>gateway &rarr; client: {@code "camera-auth-token"} {@code { token, ttlMs }}, or
+ *       {@code { error }} when no token can be issued (session not signed in)</li>
  * </ul>
  */
 public class CameraComponentDelegate extends ComponentModelDelegate {
@@ -40,7 +49,9 @@ public class CameraComponentDelegate extends ComponentModelDelegate {
 
     @Override
     protected void onShutdown() {
-        // Tokens are short-lived and self-expire; nothing per-component to clean up.
+        // The component is gone (view closed, session ended): its tokens must stop working now,
+        // not when they expire.
+        SessionTokenStore.revokeOwner(this);
     }
 
     @Override
@@ -54,13 +65,64 @@ public class CameraComponentDelegate extends ComponentModelDelegate {
 
     private void issueToken() {
         try {
-            String token = SessionTokenStore.mint();
+            Session session = component.getSession();
             JsonObject payload = new JsonObject();
+            if (!isSignedIn(session)) {
+                // A project that lets anonymous users open a view does not thereby let them
+                // read cameras: the camera routes need a signed-in user.
+                payload.addProperty("error", "Sign in to view cameras");
+                fireEvent(EVENT_TOKEN, payload);
+                return;
+            }
+            JsonObject props = component.getPropertyTreeOf(PropertyType.props).toJson();
+            boolean grid = CameraComponents.GRID_ID.equals(component.getType());
+            Set<String> cameras = grid ? cameraList(props) : single(props, "deviceName");
+            boolean ptz = !grid && bool(props, "showPtzControls");
+            // Each refresh replaces this component's earlier tokens, so a token minted for the
+            // camera the component used to show stops working as soon as the new one exists.
+            SessionTokenStore.revokeOwner(this);
+            String token = SessionTokenStore.mint(this, cameras, ptz, () -> isSignedIn(session));
             payload.addProperty("token", token);
             payload.addProperty("ttlMs", SessionTokenStore.DEFAULT_TTL_MS);
             fireEvent(EVENT_TOKEN, payload);
         } catch (Exception e) {
             log.warn("Failed to issue camera session token", e);
         }
+    }
+
+    private static boolean isSignedIn(Session session) {
+        if (session == null) {
+            return false;
+        }
+        WebAuthStatus auth = session.getWebAuthStatus();
+        return auth != null && auth.isAuthenticated() && auth.isAuthorized();
+    }
+
+    private static Set<String> single(JsonObject props, String key) {
+        Set<String> out = new LinkedHashSet<>();
+        JsonElement v = props.get(key);
+        if (v != null && v.isJsonPrimitive() && !v.getAsString().isEmpty()) {
+            out.add(v.getAsString());
+        }
+        return out;
+    }
+
+    private static Set<String> cameraList(JsonObject props) {
+        Set<String> out = new LinkedHashSet<>();
+        JsonElement v = props.get("cameras");
+        if (v != null && v.isJsonArray()) {
+            JsonArray arr = v.getAsJsonArray();
+            for (JsonElement e : arr) {
+                if (e != null && e.isJsonPrimitive() && !e.getAsString().isEmpty()) {
+                    out.add(e.getAsString());
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean bool(JsonObject props, String key) {
+        JsonElement v = props.get(key);
+        return v != null && v.isJsonPrimitive() && v.getAsJsonPrimitive().isBoolean() && v.getAsBoolean();
     }
 }

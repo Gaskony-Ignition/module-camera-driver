@@ -1,9 +1,10 @@
 package com.gaskony.camera.gateway.servlet.handlers;
 
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
+import com.inductiveautomation.ignition.gateway.dataroutes.RouteAccess;
+import com.gaskony.camera.gateway.auth.CameraAccess;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.gaskony.camera.common.DeviceStatus;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraDevice;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.servlet.RateLimiter;
@@ -21,21 +22,14 @@ import java.util.Set;
  * Handles health check, diagnostics, and auth-status endpoints.
  */
 public class DiagnosticsHandler extends BaseHandler {
-
     public DiagnosticsHandler(GatewayContext context,
                                CameraExtensionPoint cameraExtensionPoint,
                                Go2RtcManager go2RtcManager,
-                               AuthenticationManager authManager,
                                String moduleVersion) {
-        super(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
+        super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
     }
 
     public Object handleHealthCheck(RequestContext requestContext, HttpServletResponse response) throws Exception {
-        // P3-CD: shared AccessControl pattern.
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
-
         if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
         }
@@ -101,11 +95,6 @@ public class DiagnosticsHandler extends BaseHandler {
 
     public Object handleDiagnostics(RequestContext requestContext, HttpServletResponse response) throws Exception {
         logger.debug("Diagnostics request received");
-
-        // P3-CD: shared AccessControl pattern.
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
 
         if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
@@ -173,7 +162,9 @@ public class DiagnosticsHandler extends BaseHandler {
     public Object handleAuthStatus(RequestContext requestContext, HttpServletResponse response) throws Exception {
         JSONObject result = new JSONObject();
         try {
-            boolean authenticated = isAuthenticated(requestContext);
+            // Same test the read-only routes apply, so the page's sign-in prompt matches what
+            // the other routes will answer.
+            boolean authenticated = CameraAccess.GATEWAY_READ.canAccess(requestContext) == RouteAccess.GRANTED;
             result.put("authenticated", authenticated);
         } catch (Exception e) {
             result.put("authenticated", false);
@@ -191,10 +182,6 @@ public class DiagnosticsHandler extends BaseHandler {
      * per-camera stats view. Auth required.
      */
     public Object handleMetrics(RequestContext requestContext, HttpServletResponse response) throws Exception {
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
-
         if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
         }

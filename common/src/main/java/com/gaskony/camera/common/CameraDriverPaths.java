@@ -26,6 +26,7 @@ public final class CameraDriverPaths {
     public static final String ROUTE_WEBRTC            = "/webrtc";
     public static final String ROUTE_DEVICES           = "/devices";
     public static final String ROUTE_DEVICE_STATUS     = "/device/:name/status";
+    public static final String ROUTE_DEVICE_TEST       = "/device/:name/test";
     public static final String ROUTE_CONNECTION_BROWSER = "/connection-browser";
     public static final String ROUTE_HEALTH            = "/health";
     public static final String ROUTE_DIAGNOSTICS       = "/diagnostics";

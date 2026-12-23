@@ -13,6 +13,7 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import com.gaskony.camera.gateway.util.CredentialUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -59,9 +60,9 @@ public class GenericCameraAddressSpaceBuilder {
         String snapshotUrl = config.cameraConnection().snapshotUrl();
         String mjpegUrl = config.cameraConnection().mjpegUrl();
 
-        addVariableNode(streamInfoFolder, "RtspUrl", rtspUrl != null ? rtspUrl : "");
-        addVariableNode(streamInfoFolder, "SnapshotUrl", snapshotUrl != null ? snapshotUrl : "");
-        addVariableNode(streamInfoFolder, "MjpegUrl", mjpegUrl != null ? mjpegUrl : "");
+        addVariableNode(streamInfoFolder, "RtspUrl", rtspUrl != null ? CredentialUtil.redactUserInfo(rtspUrl) : "");
+        addVariableNode(streamInfoFolder, "SnapshotUrl", snapshotUrl != null ? CredentialUtil.redactUserInfo(snapshotUrl) : "");
+        addVariableNode(streamInfoFolder, "MjpegUrl", mjpegUrl != null ? CredentialUtil.redactUserInfo(mjpegUrl) : "");
         addVariableNode(streamInfoFolder, "FrameRate", config.streamSettings().defaultFps());
 
         // Ignition gateway endpoints for Perspective consumption

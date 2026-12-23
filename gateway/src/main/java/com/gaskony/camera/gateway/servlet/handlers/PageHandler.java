@@ -2,7 +2,6 @@ package com.gaskony.camera.gateway.servlet.handlers;
 
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
 import com.gaskony.camera.gateway.stream.Go2RtcManager;
 import jakarta.servlet.http.HttpServletResponse;
@@ -14,22 +13,15 @@ import java.nio.charset.StandardCharsets;
  * Handles serving HTML pages (player and connection browser).
  */
 public class PageHandler extends BaseHandler {
-
     public PageHandler(GatewayContext context,
                        CameraExtensionPoint cameraExtensionPoint,
                        Go2RtcManager go2RtcManager,
-                       AuthenticationManager authManager,
                        String moduleVersion) {
-        super(context, cameraExtensionPoint, go2RtcManager, authManager, moduleVersion);
+        super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
     }
 
     public Object handlePlayerPage(RequestContext requestContext, HttpServletResponse response) throws Exception {
         logger.debug("Player page request received");
-
-        // P3-CD: shared AccessControl pattern (was: isAuthenticated + sendAuthenticationRequired).
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
 
         try (InputStream stream = getClass().getResourceAsStream("/pages/player.html")) {
             if (stream == null) {
@@ -68,16 +60,6 @@ public class PageHandler extends BaseHandler {
 
     public Object handleConnectionBrowserPage(RequestContext requestContext, HttpServletResponse response) throws Exception {
         logger.debug("Connection browser page request received");
-
-        // P3-CD: this route was previously open. The security review flagged
-        // it as a HIGH finding (mod-camera-driver.md line 76-81) — every other
-        // page handler enforces authentication and the omission here let an
-        // unauthenticated caller fingerprint that the Camera Driver module
-        // is installed (and load the SPA shell). Now gated through the
-        // shared AccessControl helper.
-        if (!requireAuthenticated(requestContext, response)) {
-            return null;
-        }
 
         try (InputStream stream = getClass().getResourceAsStream("/pages/connection-browser.html")) {
             if (stream == null) {

@@ -2,7 +2,6 @@ package com.gaskony.camera.gateway.servlet.handlers;
 
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
-import com.gaskony.camera.gateway.auth.AuthenticationManager;
 import com.gaskony.camera.gateway.device.CameraConfig;
 import com.gaskony.camera.gateway.device.CameraDevice;
 import com.gaskony.camera.gateway.device.CameraExtensionPoint;
@@ -48,7 +47,6 @@ class StreamHandlerTest {
     @Mock GatewayContext gatewayContext;
     @Mock CameraExtensionPoint cameraExtensionPoint;
     @Mock Go2RtcManager go2RtcManager;
-    @Mock AuthenticationManager authManager;
     @Mock RequestContext requestContext;
     @Mock HttpServletRequest httpRequest;
     @Mock HttpServletResponse response;
@@ -61,7 +59,6 @@ class StreamHandlerTest {
             gatewayContext,
             cameraExtensionPoint,
             go2RtcManager,
-            authManager,
             "3.0.1"
         );
         StreamHandler.resetCounters();
@@ -69,10 +66,7 @@ class StreamHandlerTest {
 
     /** Wires up authentication + rate-limiter pass-through for authenticated cases. */
     private void authenticatedRequest() {
-        when(authManager.isAuthenticated(requestContext)).thenReturn(true);
         when(requestContext.getRequest()).thenReturn(httpRequest);
-        when(httpRequest.getHeader("X-Forwarded-For")).thenReturn(null);
-        when(httpRequest.getHeader("X-Real-IP")).thenReturn(null);
         when(httpRequest.getRemoteAddr()).thenReturn("127.0.0.1");
     }
 
@@ -80,14 +74,6 @@ class StreamHandlerTest {
     // Authentication / input validation
     // -----------------------------------------------------------------------
 
-    @Test
-    void testHandle_UnauthenticatedRequest_Returns401() throws Exception {
-        when(authManager.isAuthenticated(requestContext)).thenReturn(false);
-
-        handler.handle(requestContext, response);
-
-        verify(response).sendError(eq(401), anyString());
-    }
 
     @Test
     void testHandle_MissingDeviceParam_Returns400() throws Exception {

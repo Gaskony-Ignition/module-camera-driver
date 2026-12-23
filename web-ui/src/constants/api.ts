@@ -44,6 +44,10 @@ export const API_ENDPOINTS = {
   deviceStatus: (name: string) =>
     `${DATA_BASE}/device/${encodeURIComponent(name)}/status`,
 
+  /** GET — try each connection method of a device now. */
+  deviceTest: (name: string) =>
+    `${DATA_BASE}/device/${encodeURIComponent(name)}/test`,
+
   /** POST — PTZ continuous move. */
   ptzMove: (device: string, pan: number, tilt: number, zoom: number) =>
     `${DATA_BASE}/ptz/move?device=${encodeURIComponent(device)}&pan=${pan}&tilt=${tilt}&zoom=${zoom}`,

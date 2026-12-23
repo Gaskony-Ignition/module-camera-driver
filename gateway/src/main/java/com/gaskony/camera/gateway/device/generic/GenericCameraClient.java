@@ -1,19 +1,15 @@
 package com.gaskony.camera.gateway.device.generic;
 
-import org.apache.hc.client5.http.auth.AuthScope;
-import org.apache.hc.client5.http.auth.CredentialsStore;
-import org.apache.hc.client5.http.auth.UsernamePasswordCredentials;
+import com.gaskony.camera.gateway.device.CameraConfig.SslValidationMode;
+import com.gaskony.camera.gateway.util.CameraHttp;
+import java.util.Set;
+
+import com.gaskony.camera.gateway.util.CredentialUtil;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
-import org.apache.hc.client5.http.config.ConnectionConfig;
-import org.apache.hc.client5.http.config.RequestConfig;
-import org.apache.hc.client5.http.impl.auth.BasicCredentialsProvider;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
-import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
-import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
-import org.apache.hc.core5.util.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,46 +28,16 @@ public class GenericCameraClient implements Closeable {
     private final String snapshotUrl;
     private final String mjpegUrl;
 
+    /**
+     * @param tls       the device's TLS validation mode
+     * @param authHosts the hosts allowed to receive the credentials (see {@link CameraHttp})
+     */
     public GenericCameraClient(String snapshotUrl, String mjpegUrl,
-                               String username, String password, int timeoutSeconds) {
+                               String username, String password, int timeoutSeconds,
+                               SslValidationMode tls, Set<String> authHosts) {
         this.snapshotUrl = snapshotUrl;
         this.mjpegUrl = mjpegUrl;
-
-        // HttpClient 5 moves the connect + socket (data-wait) timeouts onto the
-        // connection manager's ConnectionConfig; RequestConfig keeps only the
-        // connection-lease wait. Same timeoutMs duration on all three as before.
-        int timeoutMs = timeoutSeconds * 1000;
-        Timeout timeoutDuration = Timeout.ofMilliseconds(timeoutMs);
-
-        RequestConfig requestConfig = RequestConfig.custom()
-            .setConnectionRequestTimeout(timeoutDuration)
-            .setResponseTimeout(timeoutDuration)
-            .setRedirectsEnabled(true)
-            .setMaxRedirects(3)
-            .build();
-
-        ConnectionConfig connectionConfig = ConnectionConfig.custom()
-            .setConnectTimeout(timeoutDuration)
-            .setSocketTimeout(timeoutDuration)
-            .build();
-
-        HttpClientBuilder builder = HttpClientBuilder.create()
-            .setConnectionManager(PoolingHttpClientConnectionManagerBuilder.create()
-                .setDefaultConnectionConfig(connectionConfig)
-                .build())
-            .setDefaultRequestConfig(requestConfig);
-
-        // Add Basic Auth credentials if provided
-        if (username != null && !username.trim().isEmpty()) {
-            CredentialsStore credentialsProvider = new BasicCredentialsProvider();
-            credentialsProvider.setCredentials(
-                new AuthScope(null, -1),
-                new UsernamePasswordCredentials(username, password != null ? password.toCharArray() : new char[0])
-            );
-            builder.setDefaultCredentialsProvider(credentialsProvider);
-        }
-
-        this.httpClient = builder.build();
+        this.httpClient = CameraHttp.build(tls, timeoutSeconds * 1000L, username, password, authHosts, true);
     }
 
     /**
@@ -122,10 +88,10 @@ public class GenericCameraClient implements Closeable {
             // Consume entity to release connection
             EntityUtils.consumeQuietly(response.getEntity());
             boolean success = statusCode >= 200 && statusCode < 400;
-            logger.debug("Connection test to {} returned status {}: {}", testUrl, statusCode, success ? "OK" : "FAIL");
+            logger.debug("Connection test to {} returned status {}: {}", CredentialUtil.redactUserInfo(testUrl), statusCode, success ? "OK" : "FAIL");
             return success;
         } catch (Exception e) {
-            logger.debug("Connection test failed for {}: {}", testUrl, e.getMessage());
+            logger.debug("Connection test failed for {}: {}", CredentialUtil.redactUserInfo(testUrl), e.getMessage());
             return false;
         }
     }

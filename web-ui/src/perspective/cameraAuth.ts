@@ -5,31 +5,40 @@ import { ComponentStore, ComponentStoreDelegate } from '@inductiveautomation/per
  * Client side of the camera Perspective auth bridge.
  *
  * A Perspective session cannot authenticate to /data/camera-driver/* directly (it is not a
- * Gateway WebUI session), so each camera component's gateway-side CameraComponentDelegate hands
- * the browser a short-lived token. This module:
- *   - holds the current token in a process-global singleton (any valid token authenticates any
- *     camera request, so one holder serves every Camera Viewer / Camera Grid on the page),
- *   - exposes a React hook + a header helper for the streaming code, and
- *   - defines CameraAuthDelegate, which requests the token on mount and refreshes it before expiry.
+ * Gateway web session), so each camera component's gateway-side CameraComponentDelegate hands
+ * the browser a short-lived token. The token is minted for that one component: it covers only
+ * the camera(s) the component shows, allows PTZ only when the component offers it, and dies with
+ * the component and with the Perspective session's sign-in. So every component keeps its own
+ * token here (TokenHolder), and asks for a new one when the camera it shows changes.
  */
 
 const EVENT_REQUEST = 'camera-auth-request';
 const EVENT_TOKEN = 'camera-auth-token';
 const DEFAULT_TTL_MS = 120000;
 
-type Listener = (token: string | null) => void;
+export interface TokenState {
+    token: string | null;
+    /** Why the gateway issued no token (for example, the session is not signed in). */
+    error: string | null;
+}
 
-class TokenHolder {
-    private token: string | null = null;
+type Listener = (state: TokenState) => void;
+
+export class TokenHolder {
+    private state: TokenState = { token: null, error: null };
     private readonly listeners = new Set<Listener>();
 
     get(): string | null {
-        return this.token;
+        return this.state.token;
     }
 
-    set(token: string | null): void {
-        this.token = token;
-        this.listeners.forEach((l) => l(token));
+    getState(): TokenState {
+        return this.state;
+    }
+
+    set(state: TokenState): void {
+        this.state = state;
+        this.listeners.forEach((l) => l(state));
     }
 
     subscribe(listener: Listener): () => void {
@@ -40,13 +49,14 @@ class TokenHolder {
     }
 }
 
-export const cameraTokenHolder = new TokenHolder();
-
-/** React hook returning the current camera token, re-rendering when it arrives or refreshes. */
-export function useCameraToken(): string | null {
-    const [token, setToken] = useState<string | null>(cameraTokenHolder.get());
-    useEffect(() => cameraTokenHolder.subscribe(setToken), []);
-    return token;
+/** React hook returning a component's token state, re-rendering when it arrives or changes. */
+export function useCameraToken(holder: TokenHolder): TokenState {
+    const [state, setState] = useState<TokenState>(holder.getState());
+    useEffect(() => {
+        setState(holder.getState());
+        return holder.subscribe(setState);
+    }, [holder]);
+    return state;
 }
 
 /** Header object attaching the camera token to a fetch, or undefined when no token is available yet. */
@@ -56,9 +66,10 @@ export function cameraAuthHeaders(token: string | null): Record<string, string> 
 
 /**
  * Client-side delegate paired with the gateway CameraComponentDelegate. Requests a token on
- * construction and schedules a refresh before expiry; received tokens populate the shared holder.
+ * construction and refreshes it before expiry; the token lives in this delegate's own holder.
  */
 export class CameraAuthDelegate extends ComponentStoreDelegate {
+    readonly holder = new TokenHolder();
     private refreshTimer: number | null = null;
 
     constructor(componentStore: ComponentStore) {
@@ -66,7 +77,8 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
         this.requestToken();
     }
 
-    private requestToken(): void {
+    /** Asks the gateway for a token for the component's current properties. */
+    requestToken(): void {
         try {
             this.fireEvent(EVENT_REQUEST, {});
         } catch {
@@ -76,14 +88,42 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     handleEvent(eventName: string, eventObject: Record<string, any>): void {
-        if (eventName === EVENT_TOKEN && eventObject && typeof eventObject.token === 'string') {
-            cameraTokenHolder.set(eventObject.token);
+        if (eventName !== EVENT_TOKEN || !eventObject) {
+            return;
+        }
+        if (typeof eventObject.token === 'string') {
+            this.holder.set({ token: eventObject.token, error: null });
             const ttlMs = typeof eventObject.ttlMs === 'number' ? eventObject.ttlMs : DEFAULT_TTL_MS;
-            if (this.refreshTimer !== null) {
-                window.clearTimeout(this.refreshTimer);
-            }
-            // Refresh at 80% of TTL, but never sooner than 5s.
-            this.refreshTimer = window.setTimeout(() => this.requestToken(), Math.max(5000, ttlMs * 0.8));
+            this.schedule(Math.max(5000, ttlMs * 0.8));
+        } else if (typeof eventObject.error === 'string') {
+            this.holder.set({ token: null, error: eventObject.error });
+            // Sign-in can happen later in the same session: ask again from time to time.
+            this.schedule(15000);
         }
     }
+
+    private schedule(ms: number): void {
+        if (this.refreshTimer !== null) {
+            window.clearTimeout(this.refreshTimer);
+        }
+        this.refreshTimer = window.setTimeout(() => this.requestToken(), ms);
+    }
 }
+
+/**
+ * The token holder of a rendered component (its delegate's), or a holder that never gets a token
+ * when the component has no delegate (for example in a unit test).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function holderOf(store: any): TokenHolder {
+    const delegate = store && store.delegate;
+    return delegate instanceof CameraAuthDelegate ? delegate.holder : EMPTY_HOLDER;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function delegateOf(store: any): CameraAuthDelegate | null {
+    const delegate = store && store.delegate;
+    return delegate instanceof CameraAuthDelegate ? delegate : null;
+}
+
+const EMPTY_HOLDER = new TokenHolder();
