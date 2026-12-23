@@ -101,8 +101,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and deleted; Manage Groups opens with the cursor in the group name field (it used to land on
   the dialog's Close button).
 - Camera Viewer and Grid ask again for a token when no reply comes (after 2 s, doubling to
-  15 s, at most 8 times), so a request lost on a cold session no longer leaves the viewer at
-  "Connecting"; a component that leaves the page stops asking.
+  15 s; after 8 unanswered, every 45 s for as long as the component is on the page), so a
+  request lost on a cold session, a gateway restart or a network drop recovers by itself, and
+  a viewer in error starts again when a new token arrives; a component that leaves the page
+  stops asking.
 - THIRD-PARTY-LICENSES.md and the licence texts (packed into the module), with the ffmpeg GPL
   source offer.
 - A real-gateway test suite (`node tests/run.js`): a Docker gateway with the module, simulated

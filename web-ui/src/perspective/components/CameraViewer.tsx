@@ -99,6 +99,16 @@ export function useCameraStream(
         return cleanup;
     }, [start, cleanup, hasToken]);
 
+    // A new token while in error (the old one expired during an outage) starts again, so the
+    // viewer recovers when the gateway is back without anyone pressing Retry.
+    const statusRef = useRef<StreamStatus>(status);
+    statusRef.current = status;
+    useEffect(() => {
+        if (token !== null && statusRef.current === 'error') start();
+        // Only a token change should trigger this; start() is current via the closure.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [token]);
+
     return { status, error, activeMode, retry: start };
 }
 

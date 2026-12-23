@@ -74,10 +74,12 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
 
     /** Delay before asking again when no reply has come; doubles to at most 15 s. */
     private retryMs = 2000;
-    /** Requests sent since the last reply; asking stops after MAX_UNANSWERED. */
+    /** Requests sent since the last reply; after MAX_UNANSWERED the pace drops to STEADY_MS. */
     private unanswered = 0;
     private disposed = false;
-    private static readonly MAX_UNANSWERED = 8;
+    static readonly MAX_UNANSWERED = 8;
+    /** While the gateway stays silent (restart, network gone), ask this often, for good. */
+    static readonly STEADY_MS = 45000;
 
     constructor(componentStore: ComponentStore) {
         super(componentStore);
@@ -93,22 +95,25 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
         // An explicit request (the component mounted again, or its camera changed) revives a
         // disposed delegate; the timers below never do.
         this.disposed = false;
+        this.unanswered = 0;
+        this.retryMs = 2000;
         this.send();
     }
 
     private send(): void {
         if (this.disposed) return;
-        if (this.unanswered >= CameraAuthDelegate.MAX_UNANSWERED) {
-            // The gateway has not answered for a while (component gone there, or the session
-            // closed); stop asking rather than poll for ever.
-            this.clearTimer();
-            return;
-        }
         this.unanswered++;
         try {
             this.fireEvent(EVENT_REQUEST, {});
         } catch {
             // The gateway delegate may not be ready yet; the retry below asks again.
+        }
+        if (this.unanswered >= CameraAuthDelegate.MAX_UNANSWERED) {
+            // The gateway has been silent a while (restarting, or the network is down). Keep
+            // asking, slowly, so the viewer recovers by itself when it is back; only dispose()
+            // (the component leaving the page) stops this.
+            this.schedule(CameraAuthDelegate.STEADY_MS);
+            return;
         }
         this.schedule(this.retryMs);
         this.retryMs = Math.min(this.retryMs * 2, 15000);

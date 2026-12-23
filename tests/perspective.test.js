@@ -15,10 +15,22 @@ async function create(name, over) {
   await t.createDevice(admin.page, name, over);
 }
 // A fresh browser context (its own Perspective session) on a case page.
-async function open(name, { signIn = true } = {}) {
+async function open(name, { signIn = true, gate = null } = {}) {
   const b = await t.getBrowser();
   const ctx = await b.newContext({ viewport: t.VIEWPORT, acceptDownloads: true });
   const page = await ctx.newPage();
+  if (gate) {
+    // Sits on the Perspective websocket and drops the gateway's token replies while
+    // gate.drop is true, as a gateway restart or a network drop would lose them.
+    await page.routeWebSocket(/./, (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((m) => server.send(m));
+      server.onMessage((m) => {
+        if (gate.drop && String(m).includes('camera-auth-token')) { gate.dropped++; return; }
+        ws.send(m);
+      });
+    });
+  }
   const tokens = [];
   const answered = [];
   page.on('request', (r) => { const v = r.headers()['x-camera-token']; if (v) tokens.push({ url: r.url(), token: v }); });
@@ -247,5 +259,24 @@ test('a camera component that has left the page stops asking for tokens', async 
   await page.waitForTimeout(110000);
   const after = authRequests.filter((ts) => ts > left);
   assert.strictEqual(after.length, 0, `${after.length} token request(s) after the viewer left the page`);
+  await ctx.close();
+});
+
+test('after a long silence from the gateway the viewer plays again by itself, no reload', async () => {
+  const gate = { drop: false, dropped: 0 };
+  const { page, ctx } = await open('viewerNoPtzProp', { gate });
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  const loads = [];
+  page.on('load', () => loads.push(Date.now()));
+  // 200 s without a token reply: past the token's refresh (at most 96 s in) plus the eight
+  // quick retries after it, so the steady slow retry is what has to bring it back.
+  gate.drop = true;
+  const silentFrom = Date.now();
+  await waitOut(page, 'Status', /^error$/, 200000);
+  await page.waitForTimeout(Math.max(0, 200000 - (Date.now() - silentFrom)));
+  assert.ok(gate.dropped >= 8, `only ${gate.dropped} token replies dropped (the cap was not reached)`);
+  gate.drop = false;
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  assert.deepStrictEqual(loads, [], 'the page reloaded');
   await ctx.close();
 });
