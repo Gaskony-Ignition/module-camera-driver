@@ -94,7 +94,9 @@ auto-detected via ONVIF when enabled.
 
 ### 1. Install
 
-Install the `.modl` on the gateway's Modules page. Upgrading from 3.x: read
+Install the `.modl` on the gateway's Modules page. Each release is two files: `CameraDriver-<version>.modl`
+for Ignition 8.3 and `CameraDriver-<version>-ignition2027.modl` for Ignition 2027 (2027.2.0 or later).
+A gateway refuses the other major's file ("requires Ignition ... and is not compatible with ..."). Upgrading from 3.x: read
 the 4.0.0 notes in [CHANGELOG.md](CHANGELOG.md) first (removed device-type alias,
 removed API keys, new permissions).
 
@@ -224,6 +226,7 @@ The gateway UI, the standalone dedicated page and the Perspective `CameraViewer`
 ./gradlew test               # Run tests
 ./gradlew clean build test   # Build and test
 # Output: build/CameraDriver-4.0.0.modl (CameraDriver-4.0.0.unsigned.modl without a signing key)
+./gradlew clean build -Ptarget2027   # The Ignition 2027 file: build/CameraDriver-4.0.0-ignition2027.modl (required version 2027.2.0)
 ```
 
 ## License

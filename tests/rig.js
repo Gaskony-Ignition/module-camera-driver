@@ -39,10 +39,14 @@ function sh(cmd, args, opts = {}) {
 const docker = (...a) => sh('docker', a).trim();
 const ipOf = (name) => docker('inspect', name, '--format', `{{(index .NetworkSettings.Networks "${NET}").IPAddress}}`);
 
+// MODL_FILE=ignition2027 picks the 2027 file (built with -Ptarget2027); the default is the 8.3 file.
 function findModl() {
   const dir = path.join(REPO, 'build');
-  const found = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^CameraDriver-.*\.unsigned\.modl$/.test(f)) : [];
-  if (found.length !== 1) throw new Error(`expected one CameraDriver-*.unsigned.modl in build/ (run ./gradlew build), found ${found.length}`);
+  const want2027 = process.env.MODL_FILE === 'ignition2027';
+  const found = fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter((f) => /^CameraDriver-.*\.unsigned\.modl$/.test(f) && f.includes('-ignition2027') === want2027)
+    : [];
+  if (found.length !== 1) throw new Error(`expected one ${want2027 ? '2027' : '8.3'} CameraDriver-*.unsigned.modl in build/ (run ./gradlew build${want2027 ? ' -Ptarget2027' : ''}), found ${found.length}`);
   return path.join(dir, found[0]);
 }
 

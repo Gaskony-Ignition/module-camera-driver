@@ -24,6 +24,15 @@ node tests/run.js                                # every tests/*.test.js
 node tests/run.js devices security               # just those files
 ```
 
+The module is two files. `./gradlew build` makes the 8.3 file; `./gradlew build -Ptarget2027` makes
+the 2027 file (`CameraDriver-<version>-ignition2027.unsigned.modl`, required version 2027.2.0). Run the suite
+once per file, each on its own gateway version (run both builds first; they sit side by side in `build/`):
+
+```bash
+node tests/run.js                                                        # 8.3 file on 8.3.10
+IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 MODL_FILE=ignition2027 node tests/run.js
+```
+
 `tests/run.js` starts `tests/rig.js`: a Docker network with a throwaway
 `inductiveautomation/ignition:8.3.10` gateway (unsigned module, allowed with
 `-Dignition.allowunsignedmodules=true`, commissioning clicked through with Playwright), the

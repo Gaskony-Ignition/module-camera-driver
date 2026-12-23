@@ -7,7 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Build: module.xml now requires Ignition `dev` (written after the SDK plugin, which only takes a number), so one build loads on 8.3 and 2027. Experimental, unsigned-tested only.
+- Build: `-Ptarget2027` builds the Ignition 2027 file (`...-ignition2027.modl`, required version 2027.2.0); the default build is the 8.3 file as before.
+- Tests: `MODL_FILE=ignition2027` and `IGNITION_IMAGE` run the suite against the 2027 file on a 2027 gateway.
 
 ## [4.0.0] - 2026-12-23
 

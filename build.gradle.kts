@@ -22,12 +22,14 @@ allprojects {
 }
 
 ignitionModule {
-    fileName.set("CameraDriver-${project.version}")
+    // -Ptarget2027 builds the Ignition 2027 file: required version 2027.2.0, distinct file name.
+    // The default build is the 8.3 file, unchanged.
+    fileName.set(if (project.hasProperty("target2027")) "CameraDriver-${project.version}-ignition2027" else "CameraDriver-${project.version}")
     name.set("Camera Driver")
     id.set("com.gaskony.camera.opcua")
     moduleVersion.set(project.version.toString())
     moduleDescription.set("Multi-protocol camera driver supporting ONVIF, RTSP, MJPEG, and snapshot URL connections to IP cameras with bundled go2rtc streaming")
-    requiredIgnitionVersion.set("8.3.0")
+    requiredIgnitionVersion.set(if (project.hasProperty("target2027")) "2027.2.0" else "8.3.0")
     freeModule.set(true)
 
     projectScopes.putAll(mapOf(
@@ -235,16 +237,3 @@ tasks.named("build") {
     dependsOn(verifyModulePackaging)
 }
 
-// One .modl for Ignition 8.3 and 2027: the platform refuses a module whose required version is a
-// different major. The SDK plugin only takes a number, so write 8.3.0 and swap in "dev" (the
-// value the gateway accepts on both) in module.xml before the module is zipped.
-tasks.named("writeModuleXml") {
-    doLast {
-        val f = layout.buildDirectory.file("moduleContent/module.xml").get().asFile
-        val text = f.readText()
-        val out = text.replace("<requiredIgnitionVersion>8.3.0</requiredIgnitionVersion>",
-            "<requiredIgnitionVersion>dev</requiredIgnitionVersion>")
-        check(out != text) { "requiredIgnitionVersion not found in module.xml" }
-        f.writeText(out)
-    }
-}
