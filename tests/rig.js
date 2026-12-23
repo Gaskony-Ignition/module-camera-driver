@@ -49,7 +49,8 @@ const ipOf = (name) => docker('inspect', name, '--format', `{{(index .NetworkSet
 // The module under test: CAMDRV_MODL=/absolute/path/to/a.modl (the release run; it must be
 // signed), otherwise the one unsigned build in build/.
 function findModl() {
-  if (process.env.CAMDRV_MODL) {
+  // Set but empty is refused too: falling back to the unsigned build would pass a release run.
+  if (process.env.CAMDRV_MODL !== undefined) {
     const f = process.env.CAMDRV_MODL;
     if (!path.isAbsolute(f) || !fs.existsSync(f)) throw new Error(`CAMDRV_MODL must be an absolute path to an existing .modl: ${f}`);
     return f;
@@ -68,16 +69,20 @@ function isSigned(modl) {
 }
 
 // The SHA-1 fingerprint (lowercase hex) of the signer's certificate: the first certificate in
-// the .modl's certificates.p7b, which may be PEM (PKCS#7 or X.509), a DER PKCS#7 chain or a bare
-// DER X.509. Read
+// the .modl's certificates.p7b, which may be concatenated PEM certificates, PEM PKCS#7, a DER
+// PKCS#7 chain or a bare DER X.509. Read
 // with openssl in a container (the harness needs only Docker and Node). Also refuses a module
 // that names a licence, whose acceptance hash this harness does not write.
 function certFingerprint(modl) {
   const script = [
     'set -e', 'cd /tmp', 'unzip -o -q /m/x.modl certificates.p7b module.xml',
     'if grep -qi "<license" module.xml; then echo LICENSE; exit 0; fi',
-    '{ openssl pkcs7 -print_certs -in certificates.p7b 2>/dev/null || openssl pkcs7 -inform DER -print_certs -in certificates.p7b 2>/dev/null'
-      + ' || openssl x509 -inform DER -in certificates.p7b 2>/dev/null || openssl x509 -in certificates.p7b; } | openssl x509 -noout -fingerprint -sha1',
+    // In this order: PEM certificates (what real signed .modl files carry, despite the name;
+    // openssl x509 reads the first block), PEM PKCS#7, DER PKCS#7, bare DER X.509.
+    'if grep -q -- "-----BEGIN CERTIFICATE-----" certificates.p7b; then cat certificates.p7b;'
+      + ' elif grep -q -- "-----BEGIN PKCS7-----" certificates.p7b; then openssl pkcs7 -print_certs -in certificates.p7b;'
+      + ' else openssl pkcs7 -inform DER -print_certs -in certificates.p7b 2>/dev/null || openssl x509 -inform DER -in certificates.p7b; fi'
+      + ' | openssl x509 -noout -fingerprint -sha1',
   ].join('\n');
   const out = docker('run', '--rm', ...AS_CALLER, '-v', `${modl}:/m/x.modl:ro`, '--entrypoint', 'sh', OPENSSL_IMAGE, '-c', script);
   if (out.includes('LICENSE')) throw new Error('module.xml names a licence: the signed route does not record licence acceptance (licenseAgreementHash)');
@@ -188,7 +193,7 @@ async function withRig(fn) {
   const signed = isSigned(modl);
   // CAMDRV_MODL is the release run: an unsigned file there means signing failed, and running it
   // with unsigned modules allowed would pass a release that no gateway will load as shipped.
-  if (process.env.CAMDRV_MODL && !signed) throw new Error(`CAMDRV_MODL is not signed (no signatures.properties / certificates.p7b): ${modl}`);
+  if (process.env.CAMDRV_MODL !== undefined && !signed) throw new Error(`CAMDRV_MODL is not signed (no signatures.properties / certificates.p7b): ${modl}`);
   console.log(`module under test: ${modl} (${signed ? 'signed' : 'unsigned'})`);
   removeAll();
   docker('network', 'create', NET);

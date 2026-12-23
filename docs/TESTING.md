@@ -32,7 +32,7 @@ removes (and, with `KEEP_RIG=1`, the kept rig's details in the system temp direc
 
 **Release run.** Build and sign the release as usual, then, as a normal user in the `docker`
 group: `CAMDRV_MODL=/absolute/path/to/CameraDriver-<version>.modl node tests/run.js`, twice.
-The file must be signed (the run stops at once if it is not). The gateway is started without
+The file must be signed (the run stops at once if it is not, or if `CAMDRV_MODL` is set but empty). The gateway is started without
 `-Dignition.allowunsignedmodules=true`; the module is accepted the way the gateway records an
 acceptance (the file in `data/var/ignition/modl/`, its `data/modules.json` entry carrying the
 SHA-1 fingerprint of the signer's certificate from `certificates.p7b`); the run waits for
@@ -40,7 +40,8 @@ SHA-1 fingerprint of the signer's certificate from `certificates.p7b`); the run 
 module's routes never answer. A module whose `module.xml` names a licence is refused (the
 harness does not record licence acceptance). Everyday runs keep the unsigned build. The signed
 route has not been run in the development sandbox, which has no signing key; the fingerprint
-reading is checked against PEM and DER certificates and PKCS#7 chains.
+reading (first certificate of concatenated PEM certificates, which is what signed .modl files
+carry, or of PEM PKCS#7, DER PKCS#7 or bare DER X.509) is checked against all five forms.
 
 `tests/run.js` starts `tests/rig.js`: a Docker network with a throwaway
 `inductiveautomation/ignition:8.3.10` gateway (unsigned module, allowed with
