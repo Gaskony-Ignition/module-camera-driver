@@ -100,6 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   viewer plays again or is pointed at another camera); the save button works with the overlay
   off; the PTZ pad shows only for cameras with PTZ; PTZ failures are shown. Camera Grid cells
   get a Retry button.
+- Camera Viewer: an output a view's binding wrote over (a binding that starts after the viewer
+  on a busy gateway puts the view's initial value into it) is put back; a binding on
+  `props.status` could otherwise show nothing until the viewer's status next changed.
 - Camera Viewer: a snapshot that cannot be saved (the gateway cannot be reached, or it refuses
   the request) says "Snapshot not saved: ..." over the picture; it used to fail without a word.
 - Connection Browser: copy confirms (or says why it could not); camera groups can be renamed
