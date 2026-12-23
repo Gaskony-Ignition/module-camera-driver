@@ -234,3 +234,17 @@ val verifyModulePackaging = tasks.register("verifyModulePackaging") {
 tasks.named("build") {
     dependsOn(verifyModulePackaging)
 }
+
+// One .modl for Ignition 8.3 and 2027: the platform refuses a module whose required version is a
+// different major. The SDK plugin only takes a number, so write 8.3.0 and swap in "dev" (the
+// value the gateway accepts on both) in module.xml before the module is zipped.
+tasks.named("writeModuleXml") {
+    doLast {
+        val f = layout.buildDirectory.file("moduleContent/module.xml").get().asFile
+        val text = f.readText()
+        val out = text.replace("<requiredIgnitionVersion>8.3.0</requiredIgnitionVersion>",
+            "<requiredIgnitionVersion>dev</requiredIgnitionVersion>")
+        check(out != text) { "requiredIgnitionVersion not found in module.xml" }
+        f.writeText(out)
+    }
+}
