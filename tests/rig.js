@@ -1,0 +1,170 @@
+// A throwaway Ignition 8.3 gateway in Docker with the unsigned Camera Driver module installed,
+// plus simulated cameras on the same Docker network. Everything the rig starts is removed when
+// the run ends, pass or fail (KEEP_RIG=1 leaves it up for debugging).
+//
+// How 8.3 takes a third-party module (verified against inductiveautomation/ignition:8.3.10):
+//   1. the .modl sits in user-lib/modules, owned by the ignition user;
+//   2. data/modules.json has an entry { filename, onStartup: "enabled" };
+//   3. an unsigned module also needs -Dignition.allowunsignedmodules=true (passed after `--`
+//      in the container arguments) and, on the next start, the commissioning screen asks to
+//      trust the unsigned certificate and accept the licence; commission() clicks through it.
+//
+// The cameras:
+//   camdrv-rtsp  MediaMTX with ffmpeg test patterns at rtsp://<ip>:8554/cam1 and /cam2
+//   camdrv-cam   tests/fake_camera.py: ONVIF device/media/PTZ, JPEG snapshot, MJPEG, with real
+//                credential checks (WS-UsernameToken digest for SOAP, Basic for HTTP)
+//   camdrv-other a second fake on another address, used to prove credentials are not sent to a
+//                host the device is not configured for (it records every Authorization it sees)
+const { spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const REPO = path.resolve(__dirname, '..');
+// Pinned 23/12/2026 from Docker Hub; bump deliberately.
+const IMAGE = process.env.IGNITION_IMAGE || 'inductiveautomation/ignition:8.3.10';
+const PY_IMAGE = 'python:3.15.3-alpine';
+const MTX_IMAGE = 'bluenviron/mediamtx:1.23.0-ffmpeg';
+const HOME = '/usr/local/bin/ignition';
+const NET = 'camdrv-e2e';
+const GW_NAME = 'camdrv-gateway';
+
+function sh(cmd, args, opts = {}) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 10 * 60 * 1000, ...opts });
+  if (r.status !== 0 && !opts.allowFail) throw new Error(`${cmd} ${args.join(' ')} failed (${r.status}):\n${r.stdout}${r.stderr}`);
+  return (r.stdout || '') + (r.stderr || '');
+}
+const docker = (...a) => sh('docker', a).trim();
+const ipOf = (name) => docker('inspect', name, '--format', `{{(index .NetworkSettings.Networks "${NET}").IPAddress}}`);
+
+function findModl() {
+  const dir = path.join(REPO, 'build');
+  const found = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^CameraDriver-.*\.unsigned\.modl$/.test(f)) : [];
+  if (found.length !== 1) throw new Error(`expected one CameraDriver-*.unsigned.modl in build/ (run ./gradlew build), found ${found.length}`);
+  return path.join(dir, found[0]);
+}
+
+async function status(url) {
+  try { return await (await fetch(`${url}/StatusPing`)).json(); } catch (_) { return {}; }
+}
+async function until(url, pred, what, seconds = 300) {
+  for (let i = 0; i < seconds / 2; i++) {
+    const s = await status(url);
+    if (pred(s)) return s;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  throw new Error(`gateway never reached: ${what}`);
+}
+
+async function commission(url) {
+  const { chromium } = require('playwright');
+  const b = await chromium.launch();
+  try {
+    const p = await b.newPage();
+    await p.goto(`${url}/welcome`, { waitUntil: 'networkidle' });
+    await p.getByText('Trust', { exact: true }).click();
+    await p.getByRole('button', { name: 'Trust Unsigned Module' }).click();
+    // This module ships no licence file, so there is normally no licence to accept; handle one
+    // if a future build adds it rather than hanging on a step that is not there.
+    const review = p.getByText('Review', { exact: true });
+    if (await review.count()) {
+      await review.click();
+      await p.getByText('I accept the terms in the License Agreement.').click();
+      await p.getByRole('button', { name: 'Accept License' }).click();
+    }
+    await p.getByRole('button', { name: 'Finish Setup' }).click();
+    await p.getByRole('button', { name: 'Start Gateway' }).click();
+    await p.waitForTimeout(1500);
+  } finally { await b.close(); }
+}
+
+function removeAll() {
+  for (const c of [GW_NAME, 'camdrv-rtsp', 'camdrv-cam', 'camdrv-other']) sh('docker', ['rm', '-f', c], { allowFail: true });
+  sh('docker', ['network', 'rm', NET], { allowFail: true });
+}
+
+// The camera's own password is random per run and never printed. It deliberately contains the
+// characters that break a hand-built rtsp://user:pass@host URL (@ : / #).
+// MediaMTX accepts such a password only in its hashed form (sha256:<base64>), and its own
+// character check still applies to that base64, which must therefore contain no '/'.
+const mtxHash = (p) => crypto.createHash('sha256').update(p).digest('base64');
+function cameraPassword() {
+  for (;;) {
+    const p = 'p@ss:w/rd#' + crypto.randomBytes(6).toString('hex');
+    if (!mtxHash(p).includes('/')) return p;
+  }
+}
+
+function startCameras(cam) {
+  const jpegDir = fs.mkdtempSync(path.join(os.tmpdir(), 'camdrv-jpeg-'));
+  // The snapshot the fake camera serves: one frame of the same ffmpeg test pattern.
+  docker('run', '--rm', '-v', `${jpegDir}:/out`, '--entrypoint', 'ffmpeg', MTX_IMAGE, '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'testsrc2=size=640x360', '-frames:v', '1', '/out/cam.jpg');
+  const feed = (src) => `ffmpeg -re -f lavfi -i ${src}=size=640x360:rate=15 -c:v libx264 -preset ultrafast -tune zerolatency -g 15 -pix_fmt yuv420p -f rtsp rtsp://localhost:8554/$MTX_PATH`;
+  docker('run', '-d', '--name', 'camdrv-rtsp', '--network', NET,
+    '-e', 'MTX_RTMP=no', '-e', 'MTX_HLS=no', '-e', 'MTX_WEBRTC=no', '-e', 'MTX_SRT=no', '-e', 'MTX_API=no',
+    // The RTSP source asks for the same credentials as the camera, so a URL with a badly
+    // encoded password fails to open rather than passing by accident.
+    '-e', `MTX_AUTHINTERNALUSERS_0_USER=${cam.user}`, '-e', `MTX_AUTHINTERNALUSERS_0_PASS=sha256:${mtxHash(cam.pass)}`,
+    '-e', 'MTX_AUTHINTERNALUSERS_0_PERMISSIONS_0_ACTION=read',
+    '-e', 'MTX_AUTHINTERNALUSERS_1_USER=any', '-e', 'MTX_AUTHINTERNALUSERS_1_IPS_0=127.0.0.1/32',
+    '-e', 'MTX_AUTHINTERNALUSERS_1_PERMISSIONS_0_ACTION=publish',
+    '-e', `MTX_PATHS_CAM1_RUNONDEMAND=${feed('testsrc2')}`, '-e', 'MTX_PATHS_CAM1_RUNONDEMANDRESTART=yes',
+    '-e', `MTX_PATHS_CAM2_RUNONDEMAND=${feed('smptebars')}`, '-e', 'MTX_PATHS_CAM2_RUNONDEMANDRESTART=yes',
+    MTX_IMAGE);
+  const rtspIp = ipOf('camdrv-rtsp');
+  for (const [name, ptz] of [['camdrv-cam', '1'], ['camdrv-other', '0']]) {
+    docker('create', '--name', name, '--network', NET, '-e', `CAM_USER=${cam.user}`, '-e', `CAM_PASS=${cam.pass}`,
+      '-e', `RTSP_HOST=${rtspIp}`, '-e', `PTZ=${ptz}`, PY_IMAGE, 'python3', '-I', '/fake_camera.py', '80', '/cam.jpg');
+    docker('cp', path.join(__dirname, 'fake_camera.py'), `${name}:/fake_camera.py`);
+    docker('cp', path.join(jpegDir, 'cam.jpg'), `${name}:/cam.jpg`);
+    docker('start', name);
+  }
+  fs.rmSync(jpegDir, { recursive: true, force: true });
+  return { rtspIp, camIp: ipOf('camdrv-cam'), otherIp: ipOf('camdrv-other') };
+}
+
+// Brings up the gateway with the module and the cameras, runs fn(env), removes everything.
+async function withRig(fn) {
+  const port = process.env.GATEWAY_PORT || '8088';
+  const url = `http://localhost:${port}`;
+  const password = crypto.randomBytes(15).toString('base64url');
+  const cam = { user: 'camuser', pass: cameraPassword() };
+  const modl = findModl();
+  removeAll();
+  docker('network', 'create', NET);
+  try {
+    const ips = startCameras(cam);
+    docker('run', '-d', '--name', GW_NAME, '--network', NET, '-p', `${port}:8088`, '-m', '3g',
+      '-e', 'ACCEPT_IGNITION_EULA=Y', '-e', 'GATEWAY_ADMIN_USERNAME=admin', '-e', `GATEWAY_ADMIN_PASSWORD=${password}`,
+      '-e', 'IGNITION_EDITION=standard', '-e', 'TZ=UTC',
+      IMAGE, '-n', 'camdrv', '-m', '2048', '--', '-Dignition.allowunsignedmodules=true');
+    await until(url, (s) => s.state === 'RUNNING', 'RUNNING after first start');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'camdrv-e2e-'));
+    docker('cp', modl, `${GW_NAME}:${HOME}/user-lib/modules/CameraDriver-unsigned.modl`);
+    docker('cp', `${GW_NAME}:${HOME}/data/modules.json`, path.join(tmp, 'modules.json'));
+    const mj = JSON.parse(fs.readFileSync(path.join(tmp, 'modules.json'), 'utf8'));
+    mj['com.gaskony.camera.opcua'] = { filename: `${HOME}/user-lib/modules/CameraDriver-unsigned.modl`, onStartup: 'enabled' };
+    fs.writeFileSync(path.join(tmp, 'modules.json'), JSON.stringify(mj, null, 2));
+    docker('cp', path.join(tmp, 'modules.json'), `${GW_NAME}:${HOME}/data/modules.json`);
+    const fixture = path.join(__dirname, 'fixture', 'CameraTest');
+    if (fs.existsSync(fixture)) docker('cp', fixture, `${GW_NAME}:${HOME}/data/projects/CameraTest`);
+    docker('exec', '-u', '0', GW_NAME, 'chown', '-R', 'ignition:ignition', `${HOME}/user-lib/modules`, `${HOME}/data/modules.json`, `${HOME}/data/projects`);
+    fs.rmSync(tmp, { recursive: true, force: true });
+    docker('restart', GW_NAME);
+    await until(url, (s) => s.details === 'COMMISSIONING', 'commissioning screen for the unsigned module');
+    await commission(url);
+    await until(url, (s) => s.state === 'RUNNING' && !s.details, 'RUNNING with the module');
+    for (let i = 0; i < 60; i++) { // the module's routes answer once it has started
+      const r = await fetch(`${url}/data/camera-driver/health`).catch(() => null);
+      if (r && r.status !== 404) break;
+      await new Promise((r2) => setTimeout(r2, 2000));
+    }
+    return await fn({ url, adminPassword: password, cam, ...ips, gatewayIp: ipOf(GW_NAME), container: GW_NAME, network: NET, pyImage: PY_IMAGE });
+  } finally {
+    if (!process.env.KEEP_RIG) removeAll();
+  }
+}
+
+module.exports = { withRig, sh, docker, REPO, GW_NAME, NET, PY_IMAGE, HOME };

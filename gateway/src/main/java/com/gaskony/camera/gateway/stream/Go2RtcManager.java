@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * This manager:
  * - Extracts the platform-appropriate binary on first use
- * - Generates a minimal YAML config (localhost-only)
+ * - Generates a YAML config: API on loopback with Basic auth, RTSP/SRTP off
  * - Launches and monitors the go2rtc process
  * - Provides a REST API wrapper for stream management
  * - Auto-restarts on crash with exponential backoff
@@ -82,6 +82,8 @@ public class Go2RtcManager {
      */
     private static final long STABILITY_THRESHOLD_MS = 60_000;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    /** Basic-auth user for the go2rtc API; go2rtc enforces auth only when a username is set. */
+    private static final String API_USERNAME = "camera-driver";
 
     private final Path dataDir;
     private final int port;
@@ -94,17 +96,9 @@ public class Go2RtcManager {
     private Path ffmpegDir;
 
     /**
-     * Random per-launch password for the go2rtc HTTP API.
-     * Written into the YAML config under api.password so that any local process
-     * that discovers the go2rtc port must still authenticate before it can read
-     * the registered stream list (which contains credentialed RTSP URLs).
-     *
-     * go2rtc API auth YAML key used: "api.password" (HTTP Basic, user "admin").
-     * Source: go2rtc README — the "api" section supports a "password" field that
-     * enables HTTP Basic authentication on all /api/* endpoints.
-     * Assumption: go2rtc expects HTTP Basic auth with username "admin" and the
-     * configured password value.  If go2rtc uses a different username or scheme,
-     * only the username string below needs changing — the YAML key is correct.
+     * Random per-launch password for the go2rtc HTTP API (user {@link #API_USERNAME}).
+     * The registered streams carry the cameras' credentialed RTSP URLs, so the API
+     * must not answer anyone but this module, local processes included.
      */
     private volatile String apiPassword;
 
@@ -337,26 +331,44 @@ public class Go2RtcManager {
      */
     private Path generateConfig(Path configDir) {
         Path configPath = configDir.resolve("go2rtc.yaml");
-        // go2rtc YAML key "api.password" enables HTTP Basic authentication on all
-        // /api/* endpoints (username "admin", password = value of this field).
-        // Reference: go2rtc README "API" section — the "api" block accepts a
-        // "password" key; go2rtc then requires Basic auth credentials on every
-        // request to its HTTP API.
-        // Assumption: the expected username is "admin" (go2rtc default).
+        // Every go2rtc listener is set explicitly. Anything left out falls back to
+        // go2rtc's own default, and those defaults listen on ALL interfaces: RTSP on
+        // :8554 and SRTP on :8443 would re-serve every camera, credentials already
+        // applied, to anyone on the network. The module needs only two listeners:
         //
-        // WebRTC: the bundled go2rtc has built-in WebRTC support. "listen" is the
-        // local port go2rtc offers ICE/DTLS/SRTP media transport on (separate from
-        // the signaling exchange, which is proxied via the HTTP API by
-        // WebRtcHandler); "candidates" is the list of host:port pairs go2rtc
-        // advertises to browsers as reachable addresses for that port.
-        // NOTE for Docker deployments: the container's own interface IPs are not
-        // reachable from the host/LAN, so an operator MUST publish 8555/tcp AND
-        // 8555/udp on the container and populate webrtc-candidates.txt (in this
-        // same directory) with the host-reachable IP — see
-        // loadWebRtcCandidatesFromFile().
+        //  - api: the HTTP API the gateway proxies (streams, WebRTC signalling,
+        //    fMP4, MJPEG, frame.jpeg). Loopback only. go2rtc enables Basic auth
+        //    only when a USERNAME is set (a password alone is ignored), and by
+        //    default skips auth for loopback callers, so local_auth makes it ask
+        //    every caller, including other processes on the gateway host.
+        //    allow_paths registers only the endpoints the module calls, so
+        //    /api/config, /api/exit, /api/restart and the like do not exist.
+        //  - webrtc: the ICE/DTLS-SRTP media port browsers connect to after the
+        //    gateway has proxied (and authorised) the SDP exchange. It must face
+        //    the network for WebRTC to work; it carries only media for sessions
+        //    the gateway negotiated. "candidates" are the addresses go2rtc offers
+        //    to browsers. Docker deployments must publish 8555/tcp and 8555/udp
+        //    and list the host-reachable IP in webrtc-candidates.txt — see
+        //    loadWebRtcCandidatesFromFile().
+        //
+        // rtsp and srtp are switched off with an empty listen. Nothing in the module
+        // reads go2rtc's RTSP output (ffmpeg snapshots are fed by pipe, not RTSP).
         String config = "api:\n" +
             "  listen: \"127.0.0.1:" + port + "\"\n" +
+            "  username: \"" + API_USERNAME + "\"\n" +
             "  password: \"" + apiPassword + "\"\n" +
+            "  local_auth: true\n" +
+            "  allow_paths:\n" +
+            "    - \"/api\"\n" +
+            "    - \"/api/streams\"\n" +
+            "    - \"/api/webrtc\"\n" +
+            "    - \"/api/stream.mp4\"\n" +
+            "    - \"/api/stream.mjpeg\"\n" +
+            "    - \"/api/frame.jpeg\"\n" +
+            "rtsp:\n" +
+            "  listen: \"\"\n" +
+            "srtp:\n" +
+            "  listen: \"\"\n" +
             "webrtc:\n" +
             "  listen: \":" + WEBRTC_PORT + "\"\n" +
             buildWebRtcCandidatesYaml(configDir) +
@@ -415,7 +427,7 @@ public class Go2RtcManager {
         // the bundled go2rtc: repeated /api/webrtc calls clustered at ~5.0s and ~10.0s
         // when the STUN round trip stalled, vs ~20-40ms when it was skipped). That
         // regularly exceeds WebRtcHandler's fixed 10s proxy read timeout, so every
-        // browser WebRTC attempt was falling back to MSE. See go2rtc 1.9.4
+        // browser WebRTC attempt was falling back to MSE. See go2rtc
         // internal/webrtc/webrtc.go: webrtc.ice_servers defaults to
         // [{urls: [stun:stun.l.google.com:19302]}]; an empty list disables STUN gathering.
         //
@@ -504,8 +516,7 @@ public class Go2RtcManager {
 
     /**
      * Applies HTTP Basic authentication credentials to the given request using
-     * the per-launch API password generated in start().
-     * go2rtc expects username "admin" and the value of the "api.password" YAML key.
+     * the per-launch API user and password generated in start().
      *
      * <p>Public so that other classes proxying directly to a go2rtc {@code /api/*}
      * endpoint (currently {@code WebRtcHandler}, for WebRTC signaling) can apply
@@ -518,7 +529,7 @@ public class Go2RtcManager {
         if (apiPassword == null) {
             return;
         }
-        String credentials = "admin:" + apiPassword;
+        String credentials = API_USERNAME + ":" + apiPassword;
         String encoded = Base64.getEncoder().encodeToString(
             credentials.getBytes(StandardCharsets.UTF_8));
         request.setHeader("Authorization", "Basic " + encoded);

@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     `java-library`
     jacoco
@@ -87,245 +89,147 @@ dependencies {
     testRuntimeOnly(libs.slf4j.simple)
 }
 
-// go2rtc binary download task
-// Downloads platform-specific go2rtc binaries into build directory for bundling.
-// If binaries are absent, go2rtc simply won't be available at runtime
-// and streaming falls back gracefully.
+// ── Bundled streaming binaries (go2rtc + ffmpeg) ─────────────────────────────
+// Every binary the module ships is pinned to a named version and its SHA-256.
+// A download that fails, or whose digest does not match, FAILS THE BUILD: the
+// module is meant to work air-gapped, so a release without these files is a
+// broken release, and a file that is not the one we reviewed must never ship.
 //
-// Usage:
-//   ./gradlew build                   # Build without go2rtc (fallback mode)
-//   ./gradlew downloadGo2Rtc build    # Full build with go2rtc binaries
-//   -x downloadGo2Rtc                 # Explicitly skip download
-val go2rtcVersion = "1.9.4"
-// Binary caches live OUTSIDE build/ deliberately (31/07/2026).
-//
-// These are large (~180MB of ffmpeg alone), immutable for a given version, and
-// slow to fetch — a full download takes ~35 minutes on a normal connection.
-// While they lived under build/, every `clean` threw them away and re-downloaded
-// them, which made `clean` so expensive that the tempting move was to skip it.
-// That is exactly the habit that let a packaging defect hide: the module shipped
-// without ffmpeg for an unknown number of builds and the only symptom was file
-// size. Making the correct action (clean builds) cheap is a better fix than
-// relying on discipline.
-//
-// They are keyed by version, so a version bump naturally fetches fresh copies,
-// and `verifyModulePackaging` still fails the build if anything is missing from
-// the packaged .modl. Gitignored — large, regenerable, local-only.
-// NOTE: layout.projectDirectory.dir() yields a Directory, whereas
-// layout.buildDirectory.dir() yields a Provider<Directory>. The download tasks
-// below call .get().asFile, so wrap in a provider to keep that shape rather
-// than touching every use site.
+// Where the digests come from (looked up 23/12/2026, re-check on every bump):
+//   go2rtc 1.11.0  - GitHub release v1.11.0 (the release GitHub marks Latest).
+//                    The release publishes no checksum file; the digests below
+//                    were taken from the release assets over TLS.
+//   ffmpeg 7.0.2   - johnvansickle.com static GPL builds. The MD5 the site
+//                    publishes for each tarball was checked before recording
+//                    the SHA-256 here. The site keeps only its current release
+//                    under releases/, so when it moves past 7.0.2 this download
+//                    fails and the pin must be bumped deliberately.
+//   ffmpeg 9.1     - gyan.dev "essentials" GPL build for Windows, from the
+//                    GyanD/codexffmpeg GitHub release 9.1; matches the SHA-256
+//                    gyan.dev publishes beside the file.
+// Licences and the GPL source offer for these binaries: THIRD-PARTY-LICENSES.md.
+val go2rtcVersion = "1.11.0"
+val ffmpegLinuxVersion = "7.0.2"
+val ffmpegWindowsVersion = "9.1"
+
+// Binary caches live OUTSIDE build/ deliberately (31/07/2026): they are large and
+// slow to fetch, and while they lived under build/ every `clean` re-downloaded
+// them, which made clean builds expensive enough to skip — the habit that once
+// let a release ship without ffmpeg. Keyed by version so a bump fetches afresh.
 val binaryCacheRoot = layout.projectDirectory.dir("../.binary-cache")
-val go2rtcOutputDir = provider { binaryCacheRoot.dir("go2rtc-$go2rtcVersion/go2rtc") }
+val go2rtcCacheDir = binaryCacheRoot.dir("go2rtc-$go2rtcVersion")
+val ffmpegCacheDir = binaryCacheRoot.dir("ffmpeg-$ffmpegLinuxVersion-$ffmpegWindowsVersion")
 
-val downloadGo2Rtc = tasks.register("downloadGo2Rtc") {
-    description = "Downloads go2rtc binaries for bundling in the module"
-    group = "build"
+/** One pinned download: where from, its SHA-256, and how to turn it into the shipped file. */
+data class PinnedBinary(val shipped: String, val url: String, val sha256: String, val extract: String?)
 
-    outputs.dir(go2rtcOutputDir)
+val go2rtcBinaries = listOf(
+    PinnedBinary("go2rtc_linux_amd64",
+        "https://github.com/AlexxIT/go2rtc/releases/download/v$go2rtcVersion/go2rtc_linux_amd64",
+        "1929e3f41bbb9dae76e0180a25271f019c66e291aef316e225fd044fbb51686c", null),
+    PinnedBinary("go2rtc_linux_arm64",
+        "https://github.com/AlexxIT/go2rtc/releases/download/v$go2rtcVersion/go2rtc_linux_arm64",
+        "876cb62cd9140e8bb21db02b4539d44aed5b565bc24996cb94f8b9e87ea035f0", null),
+    PinnedBinary("go2rtc_windows_amd64.exe",
+        "https://github.com/AlexxIT/go2rtc/releases/download/v$go2rtcVersion/go2rtc_win64.zip",
+        "581e7d4974df534c6412bde40b60feca5ac26f38a0491b5be879e8b680626668", "go2rtc_windows_amd64.exe"),
+)
+val ffmpegBinaries = listOf(
+    PinnedBinary("ffmpeg_linux_amd64",
+        "https://johnvansickle.com/ffmpeg/releases/ffmpeg-$ffmpegLinuxVersion-amd64-static.tar.xz",
+        "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67", "ffmpeg"),
+    PinnedBinary("ffmpeg_linux_arm64",
+        "https://johnvansickle.com/ffmpeg/releases/ffmpeg-$ffmpegLinuxVersion-arm64-static.tar.xz",
+        "f4149bb2b0784e30e99bdda85471c9b5930d3402014e934a5098b41d0f7201b1", "ffmpeg"),
+    PinnedBinary("ffmpeg_windows_amd64.exe",
+        "https://github.com/GyanD/codexffmpeg/releases/download/$ffmpegWindowsVersion/ffmpeg-$ffmpegWindowsVersion-essentials_build.zip",
+        "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd", "ffmpeg.exe"),
+)
 
-    // See the full note on downloadFfmpeg: with no declared INPUTS, Gradle's
-    // up-to-date check compares only the output snapshot, so output left behind
-    // by a failed (warn-only) download matches forever and the task never
-    // retries. Name every expected file — a PARTIAL download is the normal
-    // failure mode, so "the directory has something in it" is the wrong test.
-    outputs.upToDateWhen {
-        val dir = go2rtcOutputDir.get().asFile
-        listOf("go2rtc_linux_amd64", "go2rtc_linux_arm64", "go2rtc_windows_amd64.exe")
-            .all { File(dir, it).exists() }
+fun sha256Of(f: File): String {
+    val md = MessageDigest.getInstance("SHA-256")
+    f.inputStream().use { input ->
+        val buf = ByteArray(1 shl 16)
+        while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
     }
+    return md.digest().joinToString("") { "%02x".format(it) }
+}
 
-    doLast {
-        val outputDir = go2rtcOutputDir.get().asFile
-        outputDir.mkdirs()
-
-        // Linux binaries are direct downloads
-        val linuxBinaries = mapOf(
-            "go2rtc_linux_amd64" to "https://github.com/AlexxIT/go2rtc/releases/download/v${go2rtcVersion}/go2rtc_linux_amd64",
-            "go2rtc_linux_arm64" to "https://github.com/AlexxIT/go2rtc/releases/download/v${go2rtcVersion}/go2rtc_linux_arm64"
-        )
-
-        for ((fileName, url) in linuxBinaries) {
-            val outputFile = File(outputDir, fileName)
-            if (!outputFile.exists()) {
-                logger.lifecycle("Downloading go2rtc binary: $fileName")
-                try {
-                    ant.invokeMethod("get", mapOf("src" to url, "dest" to outputFile, "skipexisting" to "true"))
-                } catch (e: Exception) {
-                    logger.warn("Failed to download $fileName: ${e.message}. go2rtc will not be available for this platform.")
-                }
+/**
+ * Downloads, verifies and unpacks one pinned binary into [outDir]/[sub]/[PinnedBinary.shipped].
+ * Throws (failing the build) on any download error or digest mismatch, and never leaves a
+ * half-written file at the shipped path, so a failed run is retried by the next build.
+ */
+fun fetchPinned(b: PinnedBinary, outDir: File, sub: String) {
+    val target = File(outDir, "$sub/${b.shipped}")
+    if (target.isFile) return
+    target.parentFile.mkdirs()
+    val work = File(outDir, "tmp-${b.shipped}").apply { deleteRecursively(); mkdirs() }
+    try {
+        val archive = File(work, b.url.substringAfterLast('/'))
+        try {
+            ant.invokeMethod("get", mapOf("src" to b.url, "dest" to archive, "maxtime" to "1800"))
+        } catch (e: Exception) {
+            throw GradleException("Download failed for ${b.shipped} from ${b.url}: ${e.message}", e)
+        }
+        val got = sha256Of(archive)
+        if (!got.equals(b.sha256, ignoreCase = true)) {
+            throw GradleException("SHA-256 mismatch for ${b.url}\n  expected ${b.sha256}\n  got      $got\n" +
+                "Refusing to bundle a binary that is not the reviewed one.")
+        }
+        val produced: File = when {
+            b.extract == null -> archive
+            archive.name.endsWith(".zip") -> {
+                ant.invokeMethod("unzip", mapOf("src" to archive, "dest" to work))
+                work.walkTopDown().firstOrNull { it.isFile && it.name == b.extract }
+                    ?: throw GradleException("${b.extract} not found inside ${archive.name}")
+            }
+            else -> {
+                providers.exec {
+                    commandLine("tar", "-xf", archive.absolutePath, "-C", work.absolutePath)
+                }.result.get().assertNormalExitValue()
+                work.walkTopDown().firstOrNull { it.isFile && it.name == b.extract }
+                    ?: throw GradleException("${b.extract} not found inside ${archive.name}")
             }
         }
-
-        // Windows binary is distributed as a ZIP archive - download and extract
-        val windowsExeFile = File(outputDir, "go2rtc_windows_amd64.exe")
-        if (!windowsExeFile.exists()) {
-            logger.lifecycle("Downloading go2rtc binary: go2rtc_windows_amd64.exe")
-            val windowsZipFile = File(outputDir, "go2rtc_win64.zip")
-            try {
-                ant.invokeMethod("get", mapOf(
-                    "src" to "https://github.com/AlexxIT/go2rtc/releases/download/v${go2rtcVersion}/go2rtc_win64.zip",
-                    "dest" to windowsZipFile,
-                    "skipexisting" to "true",
-                    "maxtime" to "1800"
-                ))
-                ant.invokeMethod("unzip", mapOf("src" to windowsZipFile, "dest" to outputDir))
-                File(outputDir, "go2rtc.exe").renameTo(windowsExeFile)
-                windowsZipFile.delete()
-            } catch (e: Exception) {
-                logger.warn("Failed to download/extract Windows go2rtc: ${e.message}. go2rtc will not be available on Windows.")
-                windowsZipFile.delete()
-            }
-        }
+        val partial = File(target.parentFile, target.name + ".part")
+        produced.copyTo(partial, overwrite = true)
+        partial.setExecutable(true)
+        if (!partial.renameTo(target)) throw GradleException("Could not move ${partial} into place")
+        logger.lifecycle("Bundled ${b.shipped} (sha256 ${b.sha256.take(12)}…)")
+    } finally {
+        work.deleteRecursively()
     }
 }
 
-// ffmpeg static binary download task
-// Downloads platform-specific static ffmpeg binaries for bundling.
-// Required by go2rtc for JPEG snapshot extraction and MJPEG transcoding.
-//
-// DOWNLOAD TIMEOUT (31/07/2026): every ant `get` here uses maxtime=1800, raised
-// from the original 300. That 300s ceiling was not a safety margin, it was a
-// silent size limit: the arm64 tarball (~51MB) finished inside it, while the
-// amd64 (~79MB) and Windows (~101MB) archives did not, so those two ALWAYS
-// failed on a normal connection and were then swallowed by the warn-only catch
-// below. The release that did include them simply caught a faster moment on the
-// network. Combined with the up-to-date bug noted on the task itself, that is
-// how a build reached "SUCCESSFUL" while shipping a module with no ffmpeg at
-// all. Prefer a long timeout that occasionally waits over a short one that
-// quietly truncates the artefact.
-val ffmpegOutputDir = provider { binaryCacheRoot.dir("ffmpeg-binaries/ffmpeg") }
+val downloadGo2Rtc = tasks.register("downloadGo2Rtc") {
+    description = "Downloads the pinned go2rtc binaries and verifies their SHA-256"
+    group = "build"
+    // The pins are the inputs, so changing a version or digest re-runs the task.
+    inputs.property("pins", go2rtcBinaries.map { "${it.url}@${it.sha256}" })
+    outputs.dir(go2rtcCacheDir)
+    doLast { go2rtcBinaries.forEach { fetchPinned(it, go2rtcCacheDir.asFile, "go2rtc") } }
+}
 
 val downloadFfmpeg = tasks.register("downloadFfmpeg") {
-    description = "Downloads static ffmpeg binaries for bundling in the module"
+    description = "Downloads the pinned static ffmpeg binaries and verifies their SHA-256"
     group = "build"
-
-    outputs.dir(ffmpegOutputDir)
-
-    // WHY THIS LINE EXISTS (31/07/2026 — it cost a silently-broken release build):
-    // this task declares outputs but NO inputs, so Gradle's up-to-date check has
-    // nothing to compare except the output snapshot. Every download here is
-    // wrapped in a try/catch that only WARNS on failure (deliberate — a network
-    // blip shouldn't fail the build), so a failed download leaves the output dir
-    // empty and Gradle snapshots "empty". On every later build "empty" still
-    // matches "empty", the task reports UP-TO-DATE, and it never retries — not
-    // even after `clean`, because the snapshot lives in .gradle/, not build/.
-    //
-    // The result was a BUILD SUCCESSFUL that produced a 19MB .modl instead of
-    // 110MB, with ffmpeg (and therefore snapshot extraction) silently missing.
-    // One transient network failure poisoned every subsequent build.
-    //
-    // The condition must name EVERY expected file, not just "the directory is
-    // non-empty" — the first version of this fix checked only for non-emptiness
-    // and was satisfied by a single arm64 binary while amd64 and windows were
-    // both still missing, so the task kept reporting UP-TO-DATE and kept not
-    // retrying them. A partial download is the normal failure here (these are
-    // 50-100MB files), so "some output exists" is precisely the wrong test.
-    outputs.upToDateWhen {
-        val dir = ffmpegOutputDir.get().asFile
-        listOf("ffmpeg_linux_amd64", "ffmpeg_linux_arm64", "ffmpeg_windows_amd64.exe")
-            .all { File(dir, it).exists() }
-    }
-
-    doLast {
-        val outputDir = ffmpegOutputDir.get().asFile
-        outputDir.mkdirs()
-
-        // Linux amd64 - download from johnvansickle.com static builds
-        val linuxAmd64File = File(outputDir, "ffmpeg_linux_amd64")
-        if (!linuxAmd64File.exists()) {
-            logger.lifecycle("Downloading static ffmpeg binary: linux amd64")
-            val tarFile = File(outputDir, "ffmpeg-amd64.tar.xz")
-            try {
-                ant.invokeMethod("get", mapOf(
-                    "src" to "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz",
-                    "dest" to tarFile,
-                    "skipexisting" to "true",
-                    "maxtime" to "1800"
-                ))
-                // Extract just the ffmpeg binary from the tarball
-                // Project.exec was removed in Gradle 9; providers.exec runs the command
-                // eagerly here and assertNormalExitValue() keeps a failed extraction an error.
-                providers.exec {
-                    commandLine("bash", "-c",
-                        "tar -xf '${tarFile.absolutePath}' -C '${outputDir.absolutePath}' --wildcards '*/ffmpeg' --strip-components=1")
-                }.result.get().assertNormalExitValue()
-                File(outputDir, "ffmpeg").renameTo(linuxAmd64File)
-                tarFile.delete()
-            } catch (e: Exception) {
-                logger.warn("Failed to download linux amd64 ffmpeg: ${e.message}. Snapshot extraction will not be available.")
-                tarFile.delete()
-            }
-        }
-
-        // Linux arm64
-        val linuxArm64File = File(outputDir, "ffmpeg_linux_arm64")
-        if (!linuxArm64File.exists()) {
-            logger.lifecycle("Downloading static ffmpeg binary: linux arm64")
-            val tarFile = File(outputDir, "ffmpeg-arm64.tar.xz")
-            try {
-                ant.invokeMethod("get", mapOf(
-                    "src" to "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz",
-                    "dest" to tarFile,
-                    "skipexisting" to "true",
-                    "maxtime" to "1800"
-                ))
-                // Project.exec was removed in Gradle 9; providers.exec runs the command
-                // eagerly here and assertNormalExitValue() keeps a failed extraction an error.
-                providers.exec {
-                    commandLine("bash", "-c",
-                        "tar -xf '${tarFile.absolutePath}' -C '${outputDir.absolutePath}' --wildcards '*/ffmpeg' --strip-components=1")
-                }.result.get().assertNormalExitValue()
-                File(outputDir, "ffmpeg").renameTo(linuxArm64File)
-                tarFile.delete()
-            } catch (e: Exception) {
-                logger.warn("Failed to download linux arm64 ffmpeg: ${e.message}. Snapshot extraction will not be available.")
-                tarFile.delete()
-            }
-        }
-
-        // Windows amd64
-        val windowsFile = File(outputDir, "ffmpeg_windows_amd64.exe")
-        if (!windowsFile.exists()) {
-            logger.lifecycle("Downloading static ffmpeg binary: windows amd64")
-            val zipFile = File(outputDir, "ffmpeg-win64.zip")
-            try {
-                ant.invokeMethod("get", mapOf(
-                    "src" to "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
-                    "dest" to zipFile,
-                    "skipexisting" to "true",
-                    "maxtime" to "1800"
-                ))
-                ant.invokeMethod("unzip", mapOf("src" to zipFile, "dest" to outputDir))
-                // Find the extracted ffmpeg.exe (nested in a version-named folder)
-                val extracted = outputDir.walkTopDown().find { it.name == "ffmpeg.exe" && it.parentFile.name == "bin" }
-                if (extracted != null) {
-                    extracted.renameTo(windowsFile)
-                } else {
-                    logger.warn("ffmpeg.exe not found in extracted ZIP")
-                }
-                // Clean up extracted folders and zip
-                outputDir.listFiles()?.filter { it.isDirectory }?.forEach { it.deleteRecursively() }
-                zipFile.delete()
-            } catch (e: Exception) {
-                logger.warn("Failed to download windows ffmpeg: ${e.message}. Snapshot extraction will not be available on Windows.")
-                zipFile.delete()
-            }
-        }
-    }
+    inputs.property("pins", ffmpegBinaries.map { "${it.url}@${it.sha256}" })
+    outputs.dir(ffmpegCacheDir)
+    doLast { ffmpegBinaries.forEach { fetchPinned(it, ffmpegCacheDir.asFile, "ffmpeg") } }
 }
 
 // Add go2rtc and ffmpeg binaries to resources when download tasks run
 sourceSets {
     main {
         resources {
-            // go2rtc binaries are placed in build/go2rtc-binaries/go2rtc/ by downloadGo2Rtc
-            // They end up at classpath: go2rtc/go2rtc_linux_amd64 etc.
-            srcDir(binaryCacheRoot.dir("go2rtc-$go2rtcVersion"))
+            // downloadGo2Rtc fills .binary-cache/go2rtc-<ver>/go2rtc/, so the
+            // binaries land on the classpath at go2rtc/go2rtc_linux_amd64 etc.
+            srcDir(go2rtcCacheDir)
 
-            // ffmpeg binaries are placed in build/ffmpeg-binaries/ffmpeg/ by downloadFfmpeg
-            // They end up at classpath: ffmpeg/ffmpeg_linux_amd64 etc.
-            srcDir(binaryCacheRoot.dir("ffmpeg-binaries"))
+            // downloadFfmpeg fills .binary-cache/ffmpeg-<vers>/ffmpeg/, so the
+            // binaries land on the classpath at ffmpeg/ffmpeg_linux_amd64 etc.
+            srcDir(ffmpegCacheDir)
 
             // Include web-ui webpack output (perspective.js, connectionBrowser.js) in gateway.jar
             // so they're served via getMountedResourceFolder() at /res/camera-driver/*
@@ -336,6 +240,9 @@ sourceSets {
 
 tasks.named<ProcessResources>("processResources") {
     dependsOn(downloadGo2Rtc, downloadFfmpeg)
+    // The GPL and MIT texts must travel with the binaries they cover.
+    from(rootProject.file("licenses")) { into("licenses") }
+    from(rootProject.file("THIRD-PARTY-LICENSES.md")) { into("licenses") }
     // Inject the Gradle project version into module.properties at build time.
     // Single source of truth: build.gradle.kts → module.properties → CameraModuleHook
     filesMatching("module.properties") {

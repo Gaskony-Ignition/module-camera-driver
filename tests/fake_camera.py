@@ -1,27 +1,62 @@
 #!/usr/bin/env python3
-"""Stand-in for a camera on the network, for the real-gateway suite (tests/suite.js).
+"""Stand-in for an IP camera on the network, for the real-gateway suite (tests/).
 
 It speaks the part of ONVIF the driver uses (device, media and PTZ services on one port) and
 serves a JPEG snapshot and an MJPEG stream. It stands in for the camera only: the driver, the
-gateway and its routes are always the real ones. Every SOAP call and its credentials-present
-flag is recorded at GET /_log (JSON) so a test can check what the driver really sent;
-POST /_reset clears it and puts the PTZ position back to 0,0,0.
+gateway and its routes are always the real ones.
+
+Credentials are really checked, so a wrong password fails the way a real camera fails:
+  - SOAP: WS-UsernameToken PasswordDigest = Base64(SHA1(nonce + created + password)); a bad or
+    missing token gets a SOAP NotAuthorized fault with HTTP 400, as ONVIF specifies;
+  - HTTP snapshot / MJPEG: Basic auth with a 401 challenge.
+The expected user and password come from CAM_USER / CAM_PASS. PTZ=0 makes a camera with no PTZ.
+
+Test controls (not part of the camera):
+  GET  /_log     JSON: PTZ state and every request (op, path, whether credentials were right,
+                 the raw Authorization header's scheme, the ContinuousMove Timeout if any)
+  POST /_reset   clears the log and puts PTZ back to 0,0,0
+  POST /_config  JSON {"snapshotHost": "1.2.3.4"} makes GetSnapshotUri point at another host
 
   fake_camera.py PORT JPEG_FILE
 """
-import json, re, sys, threading
+import base64, hashlib, json, os, re, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1]); JPEG = open(sys.argv[2], "rb").read()
+USER = os.environ.get("CAM_USER", ""); PASS = os.environ.get("CAM_PASS", "")
+RTSP_HOST = os.environ.get("RTSP_HOST", "127.0.0.1"); PTZ = os.environ.get("PTZ", "1") == "1"
 LOCK = threading.Lock()
-STATE = {"pan": 0.0, "tilt": 0.0, "zoom": 0.0, "moving": False, "log": []}
+STATE = {"pan": 0.0, "tilt": 0.0, "zoom": 0.0, "moving": False, "log": [], "snapshotHost": None}
 NS = ('xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" '
       'xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" '
-      'xmlns:tt="http://www.onvif.org/ver10/schema"')
+      'xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:ter="http://www.onvif.org/ver10/error"')
 
 
 def envelope(body):
     return f'<?xml version="1.0"?><s:Envelope {NS}><s:Body>{body}</s:Body></s:Envelope>'
+
+
+def soap_auth_ok(req):
+    def tag(name):
+        m = re.search(rf"<(?:\w+:)?{name}\b[^>]*>([^<]*)</", req)
+        return m.group(1).strip() if m else None
+    user, digest, nonce, created = tag("Username"), tag("Password"), tag("Nonce"), tag("Created")
+    if None in (user, digest, nonce, created):
+        return False
+    try:
+        want = base64.b64encode(hashlib.sha1(base64.b64decode(nonce) + created.encode() + PASS.encode()).digest()).decode()
+    except Exception:
+        return False
+    return user == USER and digest == want
+
+
+def basic_auth_ok(header):
+    if not header or not header.startswith("Basic "):
+        return False
+    try:
+        return base64.b64decode(header[6:]).decode() == f"{USER}:{PASS}"
+    except Exception:
+        return False
 
 
 def respond(op, req, host):
@@ -31,29 +66,41 @@ def respond(op, req, host):
                 "<tds:FirmwareVersion>9.8.7</tds:FirmwareVersion><tds:SerialNumber>SN-0001</tds:SerialNumber>"
                 "<tds:HardwareId>HW-42</tds:HardwareId></tds:GetDeviceInformationResponse>")
     if op == "GetServices":
-        svc = lambda ns, path, major: (f"<tds:Service><tds:Namespace>{ns}</tds:Namespace><tds:XAddr>{base}{path}</tds:XAddr>"
-                                       f"<tds:Version><tt:Major>{major}</tt:Major><tt:Minor>6</tt:Minor></tds:Version></tds:Service>")
-        return ("<tds:GetServicesResponse>" + svc("http://www.onvif.org/ver10/device/wsdl", "/onvif/device_service", 2)
-                + svc("http://www.onvif.org/ver10/media/wsdl", "/onvif/media_service", 2)
-                + svc("http://www.onvif.org/ver20/ptz/wsdl", "/onvif/ptz_service", 2) + "</tds:GetServicesResponse>")
+        svc = lambda ns, path: (f"<tds:Service><tds:Namespace>{ns}</tds:Namespace><tds:XAddr>{base}{path}</tds:XAddr>"
+                                "<tds:Version><tt:Major>2</tt:Major><tt:Minor>6</tt:Minor></tds:Version></tds:Service>")
+        ptz = svc("http://www.onvif.org/ver20/ptz/wsdl", "/onvif/ptz_service") if PTZ else ""
+        return ("<tds:GetServicesResponse>" + svc("http://www.onvif.org/ver10/device/wsdl", "/onvif/device_service")
+                + svc("http://www.onvif.org/ver10/media/wsdl", "/onvif/media_service") + ptz + "</tds:GetServicesResponse>")
     if op == "GetProfiles":
+        ptz = '<tt:PTZConfiguration token="ptz1"><tt:Name>ptz</tt:Name></tt:PTZConfiguration>' if PTZ else ""
         return ('<trt:GetProfilesResponse><trt:Profiles token="profile_1" fixed="true"><tt:Name>main</tt:Name>'
                 '<tt:VideoEncoderConfiguration token="enc1"><tt:Name>enc</tt:Name><tt:Encoding>H264</tt:Encoding>'
-                '<tt:Resolution><tt:Width>1280</tt:Width><tt:Height>720</tt:Height></tt:Resolution>'
-                '<tt:RateControl><tt:FrameRateLimit>25</tt:FrameRateLimit><tt:BitrateLimit>2048</tt:BitrateLimit></tt:RateControl>'
-                '</tt:VideoEncoderConfiguration><tt:PTZConfiguration token="ptz1"><tt:Name>ptz</tt:Name></tt:PTZConfiguration>'
-                '</trt:Profiles></trt:GetProfilesResponse>')
+                '<tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution>'
+                '<tt:RateControl><tt:FrameRateLimit>15</tt:FrameRateLimit><tt:BitrateLimit>2048</tt:BitrateLimit></tt:RateControl>'
+                f'</tt:VideoEncoderConfiguration>{ptz}</trt:Profiles></trt:GetProfilesResponse>')
     if op == "GetStreamUri":
-        return (f"<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://{host.split(':')[0]}:{RTSP_PORT}/cam1</tt:Uri>"
+        return (f"<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://{RTSP_HOST}:8554/cam1</tt:Uri>"
                 "</trt:MediaUri></trt:GetStreamUriResponse>")
     if op == "GetSnapshotUri":
-        return f"<trt:GetSnapshotUriResponse><trt:MediaUri><tt:Uri>{base}/snapshot.jpg</tt:Uri></trt:MediaUri></trt:GetSnapshotUriResponse>"
+        with LOCK:
+            other = STATE["snapshotHost"]
+        snap = f"http://{other}/snapshot.jpg" if other else f"{base}/snapshot.jpg"
+        return f"<trt:GetSnapshotUriResponse><trt:MediaUri><tt:Uri>{snap}</tt:Uri></trt:MediaUri></trt:GetSnapshotUriResponse>"
+    if not PTZ:
+        return None
     if op == "ContinuousMove":
         m = re.search(r'PanTilt x="([-\d.eE]+)" y="([-\d.eE]+)"', req); z = re.search(r'Zoom x="([-\d.eE]+)"', req)
         with LOCK:
             STATE["moving"] = True
-            STATE["pan"] += float(m.group(1)); STATE["tilt"] += float(m.group(2)); STATE["zoom"] += float(z.group(1))
+            STATE["pan"] += float(m.group(1)) if m else 0; STATE["tilt"] += float(m.group(2)) if m else 0
+            STATE["zoom"] += float(z.group(1)) if z else 0
         return "<tptz:ContinuousMoveResponse/>"
+    if op == "AbsoluteMove":
+        m = re.search(r'PanTilt x="([-\d.eE]+)" y="([-\d.eE]+)"', req); z = re.search(r'Zoom x="([-\d.eE]+)"', req)
+        with LOCK:
+            if m: STATE["pan"], STATE["tilt"] = float(m.group(1)), float(m.group(2))
+            if z: STATE["zoom"] = float(z.group(1))
+        return "<tptz:AbsoluteMoveResponse/>"
     if op == "Stop":
         with LOCK:
             STATE["moving"] = False
@@ -67,7 +114,10 @@ def respond(op, req, host):
     return None
 
 
-RTSP_PORT = 8556
+def record(entry):
+    with LOCK:
+        STATE["log"].append(entry)
+        del STATE["log"][:-500]
 
 
 class H(BaseHTTPRequestHandler):
@@ -75,16 +125,25 @@ class H(BaseHTTPRequestHandler):
 
     def log_message(self, *a): pass
 
-    def send(self, code, body, ctype):
+    def send(self, code, body, ctype, extra=()):
         self.send_response(code); self.send_header("Content-Type", ctype)
+        for k, v in extra: self.send_header(k, v)
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
+    def challenge(self):
+        self.send(401, b"auth", "text/plain", [("WWW-Authenticate", 'Basic realm="fakecam"')])
+
     def do_GET(self):
+        auth = self.headers.get("Authorization")
         if self.path == "/_log":
-            with LOCK: self.send(200, json.dumps(STATE).encode(), "application/json")
-        elif self.path.startswith("/snapshot.jpg"):
-            self.send(200, JPEG, "image/jpeg")
-        elif self.path.startswith("/mjpeg"):
+            with LOCK: return self.send(200, json.dumps(STATE).encode(), "application/json")
+        ok = basic_auth_ok(auth)
+        record({"op": "GET", "path": self.path.split("?")[0], "auth": ok, "scheme": (auth or "").split(" ")[0]})
+        if self.path.startswith("/snapshot.jpg"):
+            return self.send(200, JPEG, "image/jpeg") if ok else self.challenge()
+        if self.path.startswith("/mjpeg"):
+            if not ok:
+                return self.challenge()
             self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame"); self.end_headers()
             try:
                 while True:
@@ -92,19 +151,27 @@ class H(BaseHTTPRequestHandler):
                     threading.Event().wait(0.2)
             except OSError:
                 pass
-        else:
-            self.send(404, b"no", "text/plain")
+            return
+        self.send(404, b"no", "text/plain")
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0); req = self.rfile.read(n).decode("utf-8", "replace")
         if self.path == "/_reset":
-            with LOCK: STATE.update(pan=0.0, tilt=0.0, zoom=0.0, moving=False, log=[])
+            with LOCK: STATE.update(pan=0.0, tilt=0.0, zoom=0.0, moving=False, log=[], snapshotHost=None)
+            return self.send(200, b"{}", "application/json")
+        if self.path == "/_config":
+            with LOCK: STATE.update(json.loads(req or "{}"))
             return self.send(200, b"{}", "application/json")
         m = re.search(r"<(?:\w+:)?Body>\s*<(?:\w+:)?(\w+)", req)
         op = m.group(1) if m else ""
+        t = re.search(r"<(?:\w+:)?Timeout>([^<]*)</", req)
+        ok = soap_auth_ok(req)
+        record({"op": op, "path": self.path, "auth": ok, "timeout": t.group(1) if t else None})
+        if not ok:
+            fault = ("<s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>ter:NotAuthorized</s:Value>"
+                     "</s:Subcode></s:Code><s:Reason><s:Text xml:lang=\"en\">Sender not Authorized</s:Text></s:Reason></s:Fault>")
+            return self.send(400, envelope(fault).encode(), "application/soap+xml")
         out = respond(op, req, self.headers.get("Host", f"localhost:{PORT}"))
-        with LOCK:
-            STATE["log"].append({"op": op, "path": self.path, "token": "UsernameToken" in req})
         if out is None:
             return self.send(500, envelope("<s:Fault><s:Reason><s:Text>unsupported</s:Text></s:Reason></s:Fault>").encode(), "application/soap+xml")
         self.send(200, envelope(out).encode(), "application/soap+xml")

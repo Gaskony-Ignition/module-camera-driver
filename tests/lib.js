@@ -1,36 +1,15 @@
-// Shared pieces of the real-gateway suite: the fake camera, the gateway login, the device form
-// driven in the gateway's own config UI, and a small check runner. See docs/TESTING.md.
-const { spawnSync } = require('child_process');
-const path = require('path');
-const os = require('os');
-const fs = require('fs');
+// Shared pieces of the real-gateway suite: environment from tests/run.js, the gateway login,
+// the device form driven in the gateway's own config UI, HTTP helpers with and without a session,
+// and the fake camera's control endpoints. See docs/TESTING.md.
+const { spawnSync } = require('node:child_process');
+const { chromium } = require('playwright');
 
-const TOOL = '/Home-Claude/ignition-claude-toolkit/plugins/ignition/skills/';
-const { chromium } = require(process.env.PLAYWRIGHT_DIR || TOOL + 'verify-view/tool/node_modules/playwright');
-const { gatewayLogin } = require(TOOL + 'scan/tool/open-login.js');
-
-const GW = process.env.GW_URL;
-const GW_PASS = process.env.GW_PASS;
-const FAKE_PORT = parseInt(process.env.FAKE_PORT || '8001', 10);
-const RTSP_PORT = parseInt(process.env.RTSP_PORT || '8556', 10);
-const CAM_USER = 'camuser';
-// The fake camera accepts any credentials; the suite checks they were sent, not what they are.
-const CAM_PASS = process.env.CAM_PASS || 'fake-' + Math.random().toString(36).slice(2, 10);
-
-const results = [];
-async function check(name, fn) {
-  const t = Date.now();
-  try {
-    await fn();
-    results.push({ name, ok: true });
-    console.log(`PASS  ${name} (${Date.now() - t} ms)`);
-  } catch (e) {
-    results.push({ name, ok: false, err: e.message });
-    console.log(`FAIL  ${name}\n      ${String(e.message).split('\n').join('\n      ')}`);
-  }
-}
-function ok(cond, msg) { if (!cond) throw new Error(msg); }
+const ENV = JSON.parse(process.env.CAMDRV_ENV || '{}');
+if (!ENV.url) throw new Error('CAMDRV_ENV not set: run the suite with `node tests/run.js`');
+const GW = ENV.url;
+const VIEWPORT = { width: 1366, height: 640 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 async function until(fn, ms = 30000, what = 'condition') {
   const end = Date.now() + ms; let last;
   for (;;) {
@@ -39,75 +18,62 @@ async function until(fn, ms = 30000, what = 'condition') {
     await sleep(500);
   }
 }
-function summary() {
-  const bad = results.filter((r) => !r.ok);
-  console.log(`\n${results.length - bad.length} passed, ${bad.length} failed`);
-  return bad.length ? 1 : 0;
+
+function docker(...a) {
+  const r = spawnSync('docker', a, { encoding: 'utf8', timeout: 120000 });
+  if (r.status !== 0) throw new Error(`docker ${a[0]} failed: ${r.stderr}`);
+  return r.stdout;
+}
+// Runs a shell snippet inside the gateway container.
+const inGateway = (script) => docker('exec', ENV.container, 'bash', '-c', script);
+// Runs Python inside a throwaway container on the rig network: a host elsewhere on the LAN.
+const fromLan = (py) => docker('run', '--rm', '--network', ENV.network, ENV.pyImage, 'python3', '-I', '-c', py);
+
+// ---- browser and session ---------------------------------------------------------------------
+let browser;
+async function getBrowser() { if (!browser) browser = await chromium.launch(); return browser; }
+async function closeBrowser() { if (browser) await browser.close(); browser = null; }
+
+// Logs in to the gateway web UI as the given user and returns { ctx, page }.
+async function login(user = 'admin', pass = ENV.adminPassword) {
+  const b = await getBrowser();
+  const ctx = await b.newContext({ viewport: VIEWPORT });
+  const page = await ctx.newPage();
+  await page.goto(GW + '/app/home', { waitUntil: 'domcontentloaded' });
+  await page.getByText('Log In').first().click();
+  await page.locator('input[name=username]').fill(user);
+  await page.keyboard.press('Enter');
+  await page.locator('input[name=password]').fill(pass);
+  await page.keyboard.press('Enter');
+  await page.waitForURL(/\/app\//, { timeout: 30000 });
+  return { ctx, page };
 }
 
-// ---- fake camera ----------------------------------------------------------------------------
-// The fake camera runs as a stock python container beside the gateway on the rig host (the rig
-// containers cannot reach this machine). The gateway uses the container's bridge address
-// (the container's address); the suite reads the camera's log through the published port (FAKE_CTRL).
-const RIG_DOCKER = process.env.RIG_DOCKER_HOST || 'ssh://win-host';
-const FAKE_CTRL = process.env.FAKE_CTRL;            // e.g. http://10.60.9.250:18401
-const FAKE_NAME = process.env.FAKE_NAME || 'camdrv-suite-fake';
-const dk = (...a) => {
-  const r = spawnSync('docker', a, { env: { ...process.env, DOCKER_HOST: RIG_DOCKER }, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`docker ${a.join(' ')}: ${r.stderr}`);
-  return r.stdout.trim();
-};
-let FAKE_IP;
-async function startFake() {
-  const jpeg = path.join(os.tmpdir(), 'camdrv-suite.jpg');
-  const r = spawnSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360', '-frames:v', '1', jpeg]);
-  ok(r.status === 0, 'ffmpeg could not make the test JPEG');
-  spawnSync('docker', ['rm', '-f', FAKE_NAME], { env: { ...process.env, DOCKER_HOST: RIG_DOCKER } });
-  const port = new URL(FAKE_CTRL).port;
-  dk('create', '--name', FAKE_NAME, '-p', `${port}:${FAKE_PORT}`, 'python:3.15.3-alpine', 'python3', '-I', '/fake_camera.py', String(FAKE_PORT), '/cam.jpg');
-  dk('cp', path.join(__dirname, 'fake_camera.py'), `${FAKE_NAME}:/fake_camera.py`);
-  dk('cp', jpeg, `${FAKE_NAME}:/cam.jpg`);
-  dk('start', FAKE_NAME);
-  FAKE_IP = dk('inspect', FAKE_NAME, '--format', '{{.NetworkSettings.Networks.bridge.IPAddress}}');
-  await until(async () => (await fetch(`${FAKE_CTRL}/_log`)).ok, 20000, 'fake camera');
-}
-function stopFake() { try { dk('rm', '-f', FAKE_NAME); } catch (e) { /* already gone */ } }
-const fakeLog = async () => (await fetch(`${FAKE_CTRL}/_log`)).json();
-const fakeReset = () => fetch(`${FAKE_CTRL}/_reset`, { method: 'POST' });
-
-// ---- gateway session --------------------------------------------------------------------------
-let browser, ctx, page;
-async function login() {
-  browser = await chromium.launch();
-  ctx = await browser.newContext({ viewport: { width: 1366, height: 800 } });
-  page = await ctx.newPage();
-  await gatewayLogin(page, GW, 'admin', GW_PASS);
-  return { browser, ctx, page };
-}
-// GET/POST with the browser's gateway session cookie, as a signed-in user would.
-async function api(method, p, opts = {}) {
-  const r = await ctx.request.fetch(GW + p, { method, failOnStatusCode: false, ...opts });
-  const text = await r.text();
+function wrap(status, text, headers) {
   let json; try { json = JSON.parse(text); } catch (e) { json = null; }
-  return { status: r.status(), text, json, headers: r.headers() };
+  return { status, text, json, headers };
+}
+// A request carrying the browser context's gateway session cookie.
+async function api(ctx, method, p, opts = {}) {
+  const r = await ctx.request.fetch(GW + p, { method, failOnStatusCode: false, maxRedirects: 0, ...opts });
+  return wrap(r.status(), await r.text(), r.headers());
 }
 // The same request with no session at all.
 async function anon(method, p, opts = {}) {
-  const r = await fetch(GW + p, { method, ...opts });
-  const text = await r.text();
-  let json; try { json = JSON.parse(text); } catch (e) { json = null; }
-  return { status: r.status, text, json, headers: Object.fromEntries(r.headers) };
+  const r = await fetch(GW + p, { method, redirect: 'manual', ...opts });
+  return wrap(r.status, await r.text(), Object.fromEntries(r.headers));
 }
 
 // ---- the device form (Connections > Devices) ---------------------------------------------------
-const DEFAULTS = { enabled: true, ip: '', port: FAKE_PORT, user: CAM_USER, pass: CAM_PASS, timeout: 5,
-  rtsp: false, snapshot: true, mjpeg: false, onvif: true, rtspUrl: '', snapshotUrl: '', mjpegUrl: '', https: false, poll: 2 };
-
+const DEFAULTS = {
+  enabled: true, ip: ENV.camIp, port: 80, user: ENV.cam && ENV.cam.user, pass: ENV.cam && ENV.cam.pass, timeout: 5,
+  rtsp: false, snapshot: true, mjpeg: false, onvif: true, rtspUrl: '', snapshotUrl: '', mjpegUrl: '', https: false, poll: 2,
+};
 async function setCheckbox(pg, id, on) {
   const box = pg.locator('#' + id).first();
   if ((await box.isChecked()) !== on) await box.click();
 }
-async function fillText(pg, id, v) { const f = pg.locator('#' + id); await f.fill(''); if (v !== '' && v != null) await f.fill(String(v)); }
+async function fillText(pg, id, v) { const f = pg.locator('#' + id); await f.fill(v === '' || v == null ? '' : String(v)); }
 
 async function fillForm(pg, o) {
   await setCheckbox(pg, 'enabled-input', o.enabled);
@@ -126,6 +92,7 @@ async function fillForm(pg, o) {
   await fillText(pg, 'rtsp-url-input', o.rtspUrl);
   await fillText(pg, 'snapshot-url-input', o.snapshotUrl);
   await fillText(pg, 'mjpeg-url-input', o.mjpegUrl);
+  if (o.tlsValidation) await pg.getByRole('combobox', { name: /TLS/i }).selectOption?.(o.tlsValidation).catch(() => {});
   await setCheckbox(pg, 'use-https-input', o.https);
   await fillText(pg, 'poll-interval-input', o.poll);
 }
@@ -137,7 +104,7 @@ async function openDevices(pg) {
 
 // Creates a Camera device by filling the form and pressing Create Device Connection.
 async function createDevice(pg, name, over = {}) {
-  const o = { ...DEFAULTS, ip: FAKE_IP, ...over };
+  const o = { ...DEFAULTS, ...over };
   await openDevices(pg);
   await pg.getByText('Create Device Connection').first().click();
   await pg.locator('input[type=radio][value="com.gaskony.camera.Camera"]').check();
@@ -148,20 +115,42 @@ async function createDevice(pg, name, over = {}) {
   await pg.locator('#name-input').waitFor({ state: 'detached', timeout: 30000 });
 }
 
-async function deleteDevice(pg, name) {
-  await openDevices(pg);
-  const row = pg.locator(`[data-row-id="${name}"]`).first();
-  if (!(await row.count())) return;
-  await row.locator('input[type=checkbox]').check();
-  await pg.getByRole('button', { name: /delete/i }).first().click();
-  await pg.getByRole('dialog').getByRole('button', { name: /delete|confirm|yes/i }).click();
-  await pg.locator(`[data-row-id="${name}"]`).first().waitFor({ state: 'detached', timeout: 30000 });
+async function editDevice(pg, name, over) {
+  await pg.goto(GW + `/app/connections/devices/${encodeURIComponent(name)}`, { waitUntil: 'domcontentloaded' });
+  await pg.locator('#ip-address-input').waitFor({ timeout: 60000 });
+  for (const [k, v] of Object.entries(over)) {
+    const ids = { ip: 'ip-address-input', port: 'port-input', user: 'username-input', timeout: 'timeout-input',
+      rtspUrl: 'rtsp-url-input', snapshotUrl: 'snapshot-url-input', mjpegUrl: 'mjpeg-url-input', poll: 'poll-interval-input' };
+    const boxes = { enabled: 'enabled-input', rtsp: 'enable-rtsp-input', snapshot: 'enable-snapshot-input', mjpeg: 'enable-mjpeg-input',
+      onvif: 'enable-onvif-input', https: 'use-https-input' };
+    if (ids[k]) await fillText(pg, ids[k], v);
+    else if (boxes[k]) await setCheckbox(pg, boxes[k], v);
+    else if (k === 'pass') { await pg.getByRole('radio', { name: 'Embedded' }).check(); await pg.locator('input[type=password]').first().fill(v); }
+  }
+  await pg.getByRole('button', { name: /^save/i }).last().click();
+  await until(async () => !(await pg.getByRole('button', { name: /^save/i }).last().isEnabled()), 30000, 'save to finish');
 }
 
-async function devices() { return (await api('GET', '/data/camera-driver/devices')).json; }
-async function deviceStatus(name) { return (await api('GET', `/data/camera-driver/device/${encodeURIComponent(name)}/status`)); }
+// Deletes a device through its row's "more" menu, then confirms.
+async function deleteDevice(pg, name) {
+  await openDevices(pg);
+  const row = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
+  await sleep(1500); // the grid fills in after the page's own fetch
+  if (!(await row.count())) return;
+  await row.locator('button[aria-label=show-more-button]').click();
+  await pg.locator('[role=menu] li[data-label=Delete] .menu-item-copy').click();
+  await pg.locator('.MuiModal-root').getByRole('button', { name: 'Delete', exact: true }).click();
+  await row.waitFor({ state: 'detached', timeout: 30000 });
+}
 
-module.exports = { GW, GW_PASS, FAKE_PORT, RTSP_PORT, CAM_USER, CAM_PASS, check, ok, sleep, until, summary, results,
-  startFake, stopFake, fakeLog, fakeReset, login, api, anon, createDevice, deleteDevice, openDevices, fillForm, DEFAULTS,
-  devices, deviceStatus, setCheckbox, fillText, get page() { return page; }, get ctx() { return ctx; },
-  close: async () => { stopFake(); if (browser) await browser.close(); } };
+// ---- fake camera --------------------------------------------------------------------------------
+const camUrl = (ip = ENV.camIp) => `http://${ip}`;
+const camLog = async (ip) => (await fetch(camUrl(ip) + '/_log')).json();
+const camReset = (ip) => fetch(camUrl(ip) + '/_reset', { method: 'POST' });
+const camConfig = (ip, cfg) => fetch(camUrl(ip) + '/_config', { method: 'POST', body: JSON.stringify(cfg) });
+
+module.exports = {
+  ENV, GW, VIEWPORT, sleep, until, docker, inGateway, fromLan, getBrowser, closeBrowser, login, api, anon,
+  DEFAULTS, fillForm, setCheckbox, fillText, openDevices, createDevice, editDevice, deleteDevice,
+  camUrl, camLog, camReset, camConfig,
+};

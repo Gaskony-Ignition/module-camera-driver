@@ -59,7 +59,7 @@ class PtzHandlerTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        handler = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, authManager, "3.3.4");
+        handler = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, authManager, "4.0.0");
 
         when(authManager.isAuthenticated(requestContext)).thenReturn(true);
         when(requestContext.getRequest()).thenReturn(httpRequest);

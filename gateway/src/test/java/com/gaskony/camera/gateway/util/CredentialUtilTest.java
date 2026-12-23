@@ -35,6 +35,14 @@ class CredentialUtilTest {
     }
 
     @Test
+    void testEmbedCredentials_ReservedCharactersArePercentEncoded() {
+        // @ : / # ? in a password used to end the userinfo early and point the URL elsewhere.
+        String result = CredentialUtil.embedCredentials("rtsp://10.0.0.5:554/s", "us er@x", "p@ss:w/rd#?%é");
+        assertThat(result).isEqualTo("rtsp://us%20er%40x:p%40ss%3Aw%2Frd%23%3F%25%C3%A9@10.0.0.5:554/s");
+        assertThat(java.net.URI.create(result).getHost()).isEqualTo("10.0.0.5");
+    }
+
+    @Test
     void testEmbedCredentials_RtspProtocol_WithPort() {
         String result = CredentialUtil.embedCredentials("rtsp://192.168.1.50:554/stream1", "admin", "secret");
         assertThat(result).isEqualTo("rtsp://admin:secret@192.168.1.50:554/stream1");
@@ -212,23 +220,17 @@ class CredentialUtilTest {
         assertThat(result).contains("@");
     }
 
-    // ==================== embedCredentials — Known Limitation (Special Chars) ====================
+    // ==================== embedCredentials — reserved characters ====================
 
     @Test
-    void testEmbedCredentials_PasswordWithAtSign_DocumentedBehavior() {
-        // NOTE: CredentialUtil does NOT URL-encode credentials.
-        // A password containing '@' will produce a URL where the @ in the password
-        // is indistinguishable from the credential separator.
-        // This is a known limitation — documented here for awareness.
+    void testEmbedCredentials_PasswordWithAtSign_IsEncoded() {
         String result = CredentialUtil.embedCredentials("rtsp://camera/stream", "admin", "p@ss");
-        // The implementation embeds without encoding:
-        assertThat(result).isEqualTo("rtsp://admin:p@ss@camera/stream");
+        assertThat(result).isEqualTo("rtsp://admin:p%40ss@camera/stream");
     }
 
     @Test
-    void testEmbedCredentials_UsernameWithSpecialChars_DocumentedBehavior() {
-        // Usernames with colons produce malformed authority sections — known limitation.
+    void testEmbedCredentials_UsernameWithColon_IsEncoded() {
         String result = CredentialUtil.embedCredentials("rtsp://camera/stream", "admin:extra", "pass");
-        assertThat(result).isEqualTo("rtsp://admin:extra:pass@camera/stream");
+        assertThat(result).isEqualTo("rtsp://admin%3Aextra:pass@camera/stream");
     }
 }

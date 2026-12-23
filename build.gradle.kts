@@ -13,7 +13,7 @@ configure<org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension> {
     analyzers.assemblyEnabled = false
 }
 
-version = "3.3.4"
+version = "4.0.0"
 group = "com.gaskony"
 
 allprojects {
@@ -166,10 +166,12 @@ val verifyModulePackaging = tasks.register("verifyModulePackaging") {
     dependsOn("signModule")
 
     doLast {
-        val modl = layout.buildDirectory.get().asFile
-            .listFiles { f -> f.name.endsWith(".modl") && !f.name.endsWith(".unsigned.modl") }
-            ?.maxByOrNull { it.lastModified() }
-            ?: throw GradleException("verifyModulePackaging: no signed .modl found in ${layout.buildDirectory.get()}")
+        // Prefer the signed .modl; a build with no signing key (CI, a contributor's
+        // machine) produces only the .unsigned.modl, and its contents are the same.
+        val built = layout.buildDirectory.get().asFile.listFiles { f -> f.name.endsWith(".modl") }.orEmpty()
+        val modl = (built.filter { !it.name.endsWith(".unsigned.modl") }.ifEmpty { built.toList() })
+            .maxByOrNull { it.lastModified() }
+            ?: throw GradleException("verifyModulePackaging: no .modl found in ${layout.buildDirectory.get()}")
 
         val entries = mutableListOf<String>()
         java.util.zip.ZipFile(modl).use { zip ->
@@ -202,8 +204,12 @@ val verifyModulePackaging = tasks.register("verifyModulePackaging") {
             "gateway.jar!/ffmpeg/ffmpeg_linux_amd64",
             "gateway.jar!/ffmpeg/ffmpeg_linux_arm64",
             "gateway.jar!/ffmpeg/ffmpeg_windows_amd64.exe",
+            // The licences that cover those binaries (GPL for ffmpeg, MIT for go2rtc).
+            "gateway.jar!/licenses/GPL-3.0.txt",
+            "gateway.jar!/licenses/go2rtc-MIT.txt",
+            "gateway.jar!/licenses/THIRD-PARTY-LICENSES.md",
         ).forEach { required ->
-            if (entries.none { it == required }) problems += "missing bundled binary: $required"
+            if (entries.none { it == required }) problems += "missing bundled file: $required"
         }
 
         // Forbidden: boundary libraries the platform must provide. Shipping our

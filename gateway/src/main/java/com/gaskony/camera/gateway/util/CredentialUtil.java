@@ -53,7 +53,7 @@ public final class CredentialUtil {
      * @param rawUrl the original URL without credentials
      * @param username the username (may be null)
      * @param password the password (may be null)
-     * @return the URL with credentials embedded, or the original URL
+     * @return the URL with credentials embedded (percent-encoded), or the original URL
      */
     public static String embedCredentials(String rawUrl, String username, String password) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
@@ -86,9 +86,13 @@ public final class CredentialUtil {
                 return rawUrl;
             }
 
-            String credentials = username;
+            // Percent-encode both parts: a raw @ : / # or ? in a password ends the
+            // userinfo early (or starts a path or fragment), so the URL then names the
+            // wrong host or carries a truncated password. Decoders (go2rtc, ffmpeg)
+            // turn %XX back into the original bytes.
+            String credentials = encodeUserInfo(username);
             if (password != null && !password.isEmpty()) {
-                credentials += ":" + password;
+                credentials += ":" + encodeUserInfo(password);
             }
 
             return protocol + credentials + "@" + remainder;
@@ -96,5 +100,23 @@ public final class CredentialUtil {
             logger.warn("Failed to embed credentials in URL, using original: {}", e.getMessage());
             return rawUrl;
         }
+    }
+
+    /**
+     * Percent-encodes a URL userinfo part, leaving only RFC 3986 unreserved characters bare.
+     */
+    static String encodeUserInfo(String value) {
+        StringBuilder out = new StringBuilder();
+        for (byte b : value.getBytes(StandardCharsets.UTF_8)) {
+            int c = b & 0xff;
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '-' || c == '.' || c == '_' || c == '~') {
+                out.append((char) c);
+            } else {
+                out.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16)))
+                    .append(Character.toUpperCase(Character.forDigit(c & 0xf, 16)));
+            }
+        }
+        return out.toString();
     }
 }
