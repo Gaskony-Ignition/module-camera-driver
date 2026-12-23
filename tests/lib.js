@@ -119,8 +119,7 @@ async function createDevice(pg, name, over = {}) {
 
 // Opens a device's editor from its row's "more" menu, changes the given fields, saves.
 async function editDevice(pg, name, over) {
-  await openDevices(pg);
-  const row = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
+  const row = await deviceRow(pg, name);
   await row.waitFor({ timeout: 30000 });
   await row.locator('button[aria-label=show-more-button]').click();
   await pg.locator('[role=menu] li .menu-item-copy').first().waitFor({ state: 'visible' });
@@ -147,6 +146,20 @@ async function editDevice(pg, name, over) {
 }
 
 // The SSL/TLS Validation Mode select: 'Strict' or 'Insecure'.
+// A device's row in the gateway's device list. The list shows 20 rows a page, so it is filtered
+// to the name first (its own search box): a row on another page is not "missing".
+async function deviceRow(pg, name) {
+  await openDevices(pg);
+  await pg.locator('#device-connection-data-grid-global-search').fill(name);
+  return pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
+}
+// Whether the gateway has a device of that name, from its own configuration API.
+async function deviceExists(pg, name) {
+  const r = await pg.context().request.get(GW + '/data/api/v1/resources/names/com.inductiveautomation.opcua/device', { failOnStatusCode: false });
+  if (r.status() !== 200) throw new Error(`device names: HTTP ${r.status()}`);
+  return (await r.json()).items.some((i) => i.name === name);
+}
+
 async function chooseTls(pg, mode) {
   await pg.locator('#ssl-validation-mode-input').click();
   await pg.getByRole('option', { name: new RegExp('^' + mode) }).click();
@@ -154,8 +167,7 @@ async function chooseTls(pg, mode) {
 
 // What the SSL/TLS Validation Mode select shows when a saved device's editor opens.
 async function shownTls(pg, name) {
-  await openDevices(pg);
-  const row = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
+  const row = await deviceRow(pg, name);
   await row.waitFor({ timeout: 30000 });
   await row.locator('button[aria-label=show-more-button]').click();
   await pg.locator('[role=menu] li .menu-item-copy').first().waitFor({ state: 'visible' });
@@ -167,20 +179,18 @@ async function shownTls(pg, name) {
 
 // The Status column of the gateway's own device list, as a person sees it.
 async function listedStatus(pg, name) {
-  await openDevices(pg);
-  const cell = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"] .dg-column-status`);
+  const cell = (await deviceRow(pg, name)).locator('.dg-column-status');
   await cell.waitFor({ timeout: 30000 });
   return (await cell.innerText()).trim();
 }
 
 // Deletes a device through its row's "more" menu, then confirms.
 async function deleteDevice(pg, name) {
-  await openDevices(pg);
-  const row = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
-  // The grid fills in after the page's own fetch: wait until it shows either rows or its
-  // empty-state message, then the device is either listed or not there to delete.
-  await pg.locator('div.ia-data-grid-row[data-row-id], :text("No Devices Configured")').first().waitFor({ timeout: 30000 });
-  if (!(await row.count())) return;
+  // Not there (a clean rig): nothing to delete. There: its row must be found and deleted; a
+  // row on another page of the list used to be taken for "not there" and silently kept.
+  if (!(await deviceExists(pg, name))) return;
+  const row = await deviceRow(pg, name);
+  await row.waitFor({ timeout: 30000 });
   await row.locator('button[aria-label=show-more-button]').click();
   // The grid re-renders as device statuses change, which keeps the menu "unstable" for
   // Playwright; the menu item itself is fixed once its popover has opened.
@@ -188,6 +198,7 @@ async function deleteDevice(pg, name) {
   await pg.locator('[role=menu] li[data-label=Delete] .menu-item-copy').click({ force: true });
   await pg.locator('.MuiModal-root').getByRole('button', { name: 'Delete', exact: true }).click();
   await row.waitFor({ state: 'detached', timeout: 30000 });
+  if (await deviceExists(pg, name)) throw new Error(`${name} is still configured after Delete`);
 }
 
 // ---- fake camera --------------------------------------------------------------------------------
@@ -198,6 +209,6 @@ const camConfig = (ip, cfg) => fetch(camUrl(ip) + '/_config', { method: 'POST', 
 
 module.exports = {
   ENV, GW, VIEWPORT, sleep, until, docker, inGateway, fromLan, fromProxy, getBrowser, closeBrowser, login, api, anon,
-  DEFAULTS, fillForm, setCheckbox, fillText, openDevices, createDevice, editDevice, deleteDevice, chooseTls, listedStatus, shownTls,
+  DEFAULTS, fillForm, setCheckbox, fillText, openDevices, deviceRow, deviceExists, createDevice, editDevice, deleteDevice, chooseTls, listedStatus, shownTls,
   camUrl, camLog, camReset, camConfig,
 };

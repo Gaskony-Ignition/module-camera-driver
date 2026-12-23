@@ -221,8 +221,10 @@ test('a refused password is not retried until the device is saved (cameras lock 
   assert.match(s.status, /^Error: .*rejected the user name or password/);
   await t.camReset(t.ENV.otherIp);
   await t.sleep(70000); // two recheck periods
-  const refused = (await t.camLog(t.ENV.otherIp)).log.filter((e) => e.auth === false);
-  assert.strictEqual(refused.length, 0, `${refused.length} refused logins after the first check`);
+  // Logins only (ONVIF SOAP calls with a wrong password); the snapshot GETs another test's device
+  // sends this camera without credentials are not logins.
+  const refused = (await t.camLog(t.ENV.otherIp)).log.filter((e) => e.op !== 'GET' && e.auth === false);
+  assert.strictEqual(refused.length, 0, `${refused.length} refused logins after the first check: ${[...new Set(refused.map((e) => e.op))].join(', ')}`);
   // Saving the device (the right password) checks again.
   await t.editDevice(admin.page, 'LockCam', { pass: t.ENV.cam.pass });
   await t.until(async () => (await status('LockCam'))?.status === 'Running', 90000, 'Running after the password is fixed');
@@ -282,6 +284,8 @@ test('deleted while still starting: no go2rtc stream (with its password) is left
   t.docker('pause', 'camdrv-cam');
   try {
     await stillDiscovering('RaceCam');
+    await t.deviceRow(admin.page, 'RaceCam'); // the list open and filtered, so Delete is quick
+    assert.match((await status('RaceCam'))?.status || '', /^(Discovering|Connecting|Initializing)/, 'RaceCam finished starting before the delete');
     await t.deleteDevice(admin.page, 'RaceCam');
   } finally {
     t.docker('unpause', 'camdrv-cam');
@@ -293,6 +297,7 @@ test('disabled while still starting, then deleted: no go2rtc stream is left behi
   t.docker('pause', 'camdrv-cam');
   try {
     await stillDiscovering('RaceCam2');
+    assert.match((await status('RaceCam2'))?.status || '', /^(Discovering|Connecting|Initializing)/, 'RaceCam2 finished starting before the edit');
     await t.editDevice(admin.page, 'RaceCam2', { enabled: false });
   } finally {
     t.docker('unpause', 'camdrv-cam');
@@ -323,8 +328,7 @@ test('a device saved by 3.x under com.onvif.driver.Camera: the gateway lists it 
   assert.strictEqual((await t.api(admin.ctx, 'GET', `${D}/device/LegacyCam/status`)).status, 404);
   assert.ok(!(await t.api(admin.ctx, 'GET', `${D}/devices`)).text.includes('LegacyCam'));
   // The gateway still lists it, so the administrator can see what to recreate.
-  await t.openDevices(admin.page);
-  const row = admin.page.locator('div.ia-data-grid-row[data-row-id="LegacyCam"]');
+  const row = await t.deviceRow(admin.page, 'LegacyCam');
   await row.waitFor({ timeout: 30000 });
   // Ignition shows a device whose type no module provides as UNKNOWN.
   assert.match((await row.innerText()).replace(/\s+/g, ' '), /UNKNOWN/);
