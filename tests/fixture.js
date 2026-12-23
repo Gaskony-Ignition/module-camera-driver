@@ -26,6 +26,8 @@ function viewerView(props) {
         button('SignOut', 'Sign out', 'system.perspective.logout()'),
         // Leaves the camera page inside the same session (the client stays loaded).
         button('Leave', 'Leave page', "system.perspective.navigate('/c/empty')"),
+        // Points the viewer at another camera the way a view would (a script, not the browser).
+        button('Switch', 'Switch camera', "self.getSibling('Viewer').props.deviceName = 'BadCam2'"),
         label('Status', 'view.custom.status'),
         label('Error', 'view.custom.error'),
         label('Transport', 'view.custom.transport'),
@@ -77,7 +79,7 @@ function gridView(props) {
 }
 
 // The device names tests/perspective.test.js creates.
-const CAM = { ptz: 'PCam', noPtz: 'NoPtzCam', bad: 'BadCam' };
+const CAM = { ptz: 'PCam', noPtz: 'NoPtzCam', bad: 'BadCam', bad2: 'BadCam2' };
 const cases = {
   viewer: viewerView({ deviceName: CAM.ptz, mode: 'auto', showPtzControls: true }),
   // A stream (not snapshot) viewer: it does not poll, so only a restart can recover it.

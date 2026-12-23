@@ -45,8 +45,8 @@ the throwaway containers.
 Some Perspective checks run the components' token-request pace at 1/20 so they take seconds:
 the test page sets `localStorage['camdrv.testTimingScale'] = '0.05'`. The product honours that
 exact value only (anything else means normal pace), so outside the suite it can at most make a
-page ask for tokens 20 times as often, still under the route rate limit; it changes nothing the
-gateway grants. A unit test checks that other values are ignored. `TEST_PATTERN=<regex>` with
+component refresh its token about once per 4.8 s (over the Perspective websocket, not an HTTP
+route); it changes nothing the gateway grants. A unit test checks that other values are ignored. `TEST_PATTERN=<regex>` with
 `node tests/run.js` runs only the matching tests.
 
 The CameraTest project's identity provider is set in `tests/fixture-data/global-props.data.bin`,
@@ -142,6 +142,7 @@ real result. "uncovered" rows say why.
 | Gateway silent past the retry cap (token replies dropped on the websocket), then back: the viewer plays again with no reload | perspective: "after a long silence from the gateway the viewer plays again by itself, no reload" (pace scaled to 1/20) |
 | Token request pace: first retry 2 s, doubling to 15 s, then every 45 s after 8 unanswered; explicit request resets; dispose stops; remount restarts | unit only (web-ui/src/perspective/cameraAuth.test.ts), which also pins the production timings |
 | `onError` fires once per error episode (not on each token refresh while in error) | perspective: "onError fires once per error episode ..." |
+| `onError` fires again when a failing viewer is switched to another failing camera | perspective: "onError fires again when the viewer moves to another failing camera" |
 | A stream (WebRTC) viewer in error restarts by itself when a new token arrives | perspective: "a stream viewer in error starts again by itself ..." |
 | PTZ failure shown in the viewer | uncovered |
 | `mode`, `snapshotInterval`, `objectFit` props | `mode=snapshot`/`auto` and `snapshotInterval` are used by the cases above; `objectFit` uncovered |

@@ -452,6 +452,11 @@ function CameraViewerComponent(props: CameraViewerProps) {
     // onError fires once per error episode: retries and token refreshes while the camera stays
     // in error re-enter "error" but are the same failure. Playing again ends the episode.
     const errorReportedRef = useRef(false);
+    // A different camera is a new episode (a failing camera switched to another failing one
+    // must report again). Declared before the outputs effect, which reads the flag.
+    useEffect(() => {
+        errorReportedRef.current = false;
+    }, [deviceName]);
 
     // Outputs for bindings and scripts: props.status / props.error, and component events.
     useEffect(() => {

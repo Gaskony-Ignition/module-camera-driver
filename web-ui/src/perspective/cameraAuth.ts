@@ -25,8 +25,9 @@ export const TOKEN_TIMINGS = { firstRetryMs: 2000, maxRetryMs: 15000, maxUnanswe
 /**
  * Test-only speed-up: the real-gateway suite sets localStorage 'camdrv.testTimingScale' to
  * exactly 0.05 so its waits take seconds. Any other value is ignored (pace 1), so the most it
- * can do is make this page ask for tokens 20 times as often, still under the route rate limit;
- * what the gateway grants, and for how long, is decided on the gateway.
+ * can do is make a component refresh its token about once per 4.8 s (requests go over the
+ * Perspective websocket, not an HTTP route); what the gateway grants, and for how long, is
+ * decided on the gateway.
  */
 export const TEST_TIMING_SCALE = 0.05;
 function timingScale(): number {

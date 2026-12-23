@@ -69,6 +69,7 @@ test.before(async () => {
   await create(CAM.ptz, { rtsp: true, rtspUrl: `rtsp://${t.ENV.rtspIp}:8554/cam1` });
   await create(CAM.noPtz, { rtsp: false, ip: t.ENV.otherIp });
   await create(CAM.bad, { rtsp: false, pass: 'wrong' });
+  await create(CAM.bad2, { rtsp: false, pass: 'also-wrong' });
   for (const n of [CAM.ptz, CAM.noPtz]) {
     await t.until(async () => (await t.api(admin.ctx, 'GET', `${D}/device/${n}/status`)).json?.status === 'Running', 90000, `${n} Running`);
   }
@@ -325,5 +326,15 @@ test('a stream viewer in error starts again by itself when a new token arrives',
   } catch (e) {
     throw new Error(`${e.message}; error shown: ${await out(page, 'Error')}`);
   }
+  await ctx.close();
+});
+
+test('onError fires again when the viewer moves to another failing camera', async () => {
+  const { page, ctx } = await open('bad');
+  await waitOut(page, 'Status', /^error$/, 90000);
+  await t.until(async () => (await out(page, 'Errors')) === '1', 15000, 'the first onError');
+  // Bad camera A to bad camera B: a new failure, so a new onError.
+  await page.getByRole('button', { name: 'Switch camera' }).click();
+  await t.until(async () => (await out(page, 'Errors')) === '2', 60000, 'onError for the second camera');
   await ctx.close();
 });
