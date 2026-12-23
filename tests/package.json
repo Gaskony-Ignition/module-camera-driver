@@ -3,7 +3,8 @@
   "private": true,
   "description": "Real-gateway suite for the Camera Driver module: see docs/TESTING.md",
   "scripts": {
-    "test": "node run.js"
+    "test": "node run.js",
+    "refusal": "node refusal.js"
   },
   "engines": {
     "node": ">=22"

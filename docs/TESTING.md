@@ -22,10 +22,29 @@ user action is covered by a live test.
 
 ```bash
 ./gradlew build                                  # makes build/CameraDriver-<version>.unsigned.modl
+./gradlew build -Ptarget2027                     # makes build/CameraDriver-<version>-ignition2027.unsigned.modl
 (cd tests && npm ci && npx playwright install chromium)
-node tests/run.js                                # every tests/*.test.js
+node tests/run.js                                # every tests/*.test.js, on Ignition 8.3.10 with the 8.3 file
 node tests/run.js devices security               # just those files
+IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 node tests/run.js   # every file, on 2027 with the 2027 file
+node tests/refusal.js                            # 8.3.10 gets the 2027 file and must refuse it
+IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 node tests/refusal.js   # 2027 gets the 8.3 file
 ```
+
+**Two files, two Ignition versions.** The same code builds one file per Ignition version: the
+2027 file differs only in `module.xml`'s `requiredIgnitionVersion` (`2027.2.0` for `8.3.0`) and its
+name. `IGNITION_IMAGE` names the gateway image: unset it is `inductiveautomation/ignition:8.3.10`
+and the run installs the 8.3 file; an image tagged `2027.` gets the 2027 file. Each file is picked
+by its exact name (`CameraDriver-<version>.unsigned.modl`, `CameraDriver-<version>-ignition2027.unsigned.modl`,
+the version read from `build.gradle.kts`), and before a container starts the rig reads that
+file's required version and stops if it is not the image's major version. After the install the
+rig reads the module's row on the gateway's Modules page (`/app/platform/system/modules` on both)
+and stops unless it says the module is running. Ignition 2027 is Inductive Automation's beta: the
+2027 file is tested on 2027.2.0-beta4 only. `tests/refusal.js` installs the other version's file
+the same way and passes (exit 0) only if the module is not running (its Modules row, and
+`/data/camera-driver/health` answering 404) and the gateway's log says it requires another
+Ignition version (`CAMDRV_MODL` may name a signed file for the other version instead). Designer
+checks are not run on either version (see the Designer row below).
 
 The suite starts its own gateway, MediaMTX and fake cameras on the local Docker daemon; nothing
 needs to be running beforehand. Outside Docker it writes only temporary directories, which it
@@ -37,10 +56,13 @@ subnet (10.213.77.0/24): one address in it is the reverse proxy the gateway is t
 starts, the rig also puts a device saved under the 3.x type `com.onvif.driver.Camera`
 (`LegacyCam`) in the gateway's configuration, as an upgraded gateway has it.
 
-**Release run.** Build and sign the release as usual, so `build/` holds one signed
-`CameraDriver-<version>.modl`, then, as a normal user in the `docker` group, run each
+**Release run.** Build and sign the release as usual (`./gradlew clean build`, then
+`./gradlew build -Ptarget2027`), so `build/` holds the signed `CameraDriver-<version>.modl` and
+`CameraDriver-<version>-ignition2027.modl`, then, as a normal user in the `docker` group, run each
 real-gateway suite's command from [Suites](#suites) (`node tests/run.js --release <suite>`).
-`--release` finds that file (and stops if there is none or more than one), sets `CAMDRV_MODL` to
+`--release` finds the signed file for the gateway's version by its exact name
+(`CameraDriver-<version>.modl` on 8.3, `CameraDriver-<version>-ignition2027.modl` when
+`IGNITION_IMAGE` names a 2027 image; it stops if that file is missing), sets `CAMDRV_MODL` to
 it, and refuses `REUSE_RIG` and `TEST_PATTERN`, so a pass covers every test on a fresh gateway.
 `CAMDRV_MODL=/absolute/path/to/a.modl node tests/run.js` does the same for a file elsewhere.
 The file must be signed (the run stops at once if it is not, or if `CAMDRV_MODL` is set but empty). The gateway is started without
@@ -56,7 +78,7 @@ carry, or of PEM PKCS#7, DER PKCS#7 or bare DER X.509) is checked against all fi
 `tests/unit/cert-fingerprint.test.js`.
 
 `tests/run.js` starts `tests/rig.js`: a Docker network with a throwaway
-`inductiveautomation/ignition:8.3.10` gateway (unsigned module, allowed with
+`inductiveautomation/ignition:8.3.10` gateway (or the `IGNITION_IMAGE` one) (unsigned module, allowed with
 `-Dignition.allowunsignedmodules=true`, commissioning clicked through with Playwright), the
 CameraTest Perspective project (`tests/fixture.js`), and simulated cameras:
 
@@ -204,9 +226,13 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 ## Suites
 
 Each command runs from the repository root with bash and exits 0 only when every test in the
-suite passed. The real-gateway suites are the release run: `--release` uses the one signed
-`CameraDriver-*.modl` in `build/` and fails if there is none or more than one (everyday runs
-leave out `--release` and use the unsigned build).
+suite passed. The real-gateway suites are the release run: `--release` uses the signed file in
+`build/` for the gateway's version, by its exact name (`CameraDriver-<version>.modl` on 8.3,
+`CameraDriver-<version>-ignition2027.modl` on 2027), and fails if it is missing (everyday runs
+leave out `--release` and use the unsigned build). `real2027` is every real-gateway test file
+(those of the six rows above) in one run on Ignition 2027.2.0-beta4 with the signed 2027 file
+(`./gradlew build -Ptarget2027`); 2027 is Inductive Automation's beta. Run the real-gateway rows
+one after the other: each starts its own gateway.
 
 | Suite | Command |
 | ----- | ------- |
@@ -219,4 +245,5 @@ leave out `--release` and use the unsigned build).
 | perspective | `node tests/run.js --release perspective` |
 | connection-browser | `node tests/run.js --release connection-browser` |
 | opc | `node tests/run.js --release opc` |
+| real2027 | `IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 node tests/run.js --release` |
 
