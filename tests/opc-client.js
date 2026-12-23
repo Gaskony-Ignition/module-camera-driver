@@ -1,10 +1,12 @@
 // OPC UA client for tests/opc.test.js. The gateway's OPC UA server listens on 127.0.0.1 only
 // and requires Basic256Sha256 with a user name, so the test runs this inside the gateway
-// container's network namespace (node:22 image, tests/ mounted at /t) with node-opcua.
+// container's network namespace (node:22 image, tests/ mounted read-only at /t, its certificate
+// store at PKI_DIR) with node-opcua.
 //
 //   E='{"user":..,"pass":..}' Q='{"read":[["Devices","[Cam]","DeviceInfo","Model"]],"write":[...]}' node opc-client.js
 // Paths are browse names from the Objects folder. Prints one JSON object:
-//   { browse: [{ path, names }], read: [{ path, value, status }], write: [{ path, status }] } or { error }.
+//   { browse: [{ path, names }], read: [{ path, value, status }], write: [{ path, status }], sample: [values] }
+// or { error }.
 const path = require('node:path');
 const opcua = require(path.join(__dirname, 'node_modules', 'node-opcua'));
 const { OPCUAClient, MessageSecurityMode, SecurityPolicy, UserTokenType, AttributeIds, DataType, OPCUACertificateManager } = opcua;
@@ -24,7 +26,7 @@ async function nodeAt(session, names) {
 }
 
 (async () => {
-  const certificateManager = new OPCUACertificateManager({ rootFolder: path.join(__dirname, '.opc-pki'), automaticallyAcceptUnknownCertificate: true });
+  const certificateManager = new OPCUACertificateManager({ rootFolder: process.env.PKI_DIR || path.join(__dirname, '.opc-pki'), automaticallyAcceptUnknownCertificate: true });
   const client = OPCUAClient.create({
     applicationName: 'camera-driver-tests', securityMode: MessageSecurityMode.SignAndEncrypt,
     securityPolicy: SecurityPolicy.Basic256Sha256, endpointMustExist: false, clientCertificateManager: certificateManager,
@@ -47,6 +49,18 @@ async function nodeAt(session, names) {
     const status = await session.write({ nodeId, attributeId: AttributeIds.Value,
       value: { value: { dataType: DataType[w.type || 'Double'], value: w.value } } });
     out.write.push({ path: w.path.join('/'), status: status.name });
+  }
+  // sample: { path, ms, every } reads one node every `every` ms for `ms` ms (how often it changes).
+  if (q.sample) {
+    const nodeId = await nodeAt(session, q.sample.path);
+    out.sample = [];
+    for (const end = Date.now() + q.sample.ms; Date.now() < end;) {
+      const dv = await session.read({ nodeId, attributeId: AttributeIds.Value });
+      const v = dv.value && dv.value.value;
+      // An Int64 arrives as [high, low] 32-bit words; a DateTime as a Date.
+      out.sample.push(Array.isArray(v) ? v[0] * 2 ** 32 + v[1] : v instanceof Date ? v.getTime() : Number(v));
+      await new Promise((r) => setTimeout(r, q.sample.every));
+    }
   }
   await session.close();
   await client.disconnect();

@@ -15,12 +15,35 @@ async function create(name, over) {
   await t.createDevice(admin.page, name, over);
 }
 // A fresh browser context (its own Perspective session) on a case page.
-async function open(name, { signIn = true } = {}) {
+// FAST: the components' token-request pace at 1/20 (cameraAuth.ts timingScale), so checks
+// that wait out a refresh or an outage take seconds. Production timings: Vitest.
+const FAST = 0.05;
+async function open(name, { signIn = true, gate = null, fast = false } = {}) {
   const b = await t.getBrowser();
   const ctx = await b.newContext({ viewport: t.VIEWPORT, acceptDownloads: true });
+  if (fast) await ctx.addInitScript((v) => window.localStorage.setItem('camdrv.testTimingScale', String(v)), FAST);
   const page = await ctx.newPage();
+  if (gate) {
+    // Sits on the Perspective websocket and drops the gateway's token replies while
+    // gate.drop is true, as a gateway restart or a network drop would lose them.
+    await page.routeWebSocket(/./, (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((m) => server.send(m));
+      server.onMessage((m) => {
+        if (gate.drop && String(m).includes('camera-auth-token')) { gate.dropped++; return; }
+        ws.send(m);
+      });
+    });
+  }
   const tokens = [];
+  const answered = [];
   page.on('request', (r) => { const v = r.headers()['x-camera-token']; if (v) tokens.push({ url: r.url(), token: v }); });
+  page.on('response', (r) => answered.push(r.url()));
+  // Token requests the page sends to the gateway over the Perspective websocket.
+  const authRequests = [];
+  page.on('websocket', (ws) => ws.on('framesent', (f) => {
+    if (String(f.payload).includes('camera-auth-request')) authRequests.push(Date.now());
+  }));
   await page.goto(`${t.GW}/data/perspective/client/CameraTest/c/${name}`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
   if (signIn) {
@@ -31,7 +54,7 @@ async function open(name, { signIn = true } = {}) {
     await page.keyboard.press('Enter');
     await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
   }
-  return { ctx, page, tokens };
+  return { ctx, page, tokens, answered, authRequests };
 }
 // The labels carry the view's custom values; find them by their meta name.
 async function out(page, name) {
@@ -46,6 +69,7 @@ test.before(async () => {
   await create(CAM.ptz, { rtsp: true, rtspUrl: `rtsp://${t.ENV.rtspIp}:8554/cam1` });
   await create(CAM.noPtz, { rtsp: false, ip: t.ENV.otherIp });
   await create(CAM.bad, { rtsp: false, pass: 'wrong' });
+  await create(CAM.bad2, { rtsp: false, pass: 'also-wrong' });
   for (const n of [CAM.ptz, CAM.noPtz]) {
     await t.until(async () => (await t.api(admin.ctx, 'GET', `${D}/device/${n}/status`)).json?.status === 'Running', 90000, `${n} Running`);
   }
@@ -60,6 +84,23 @@ test('a session that has not signed in gets no camera token, and the viewer says
   await waitOut(page, 'Status', /^error$/);
   assert.match(await out(page, 'Error'), /Sign in/);
   assert.strictEqual(tokens.length, 0, 'a token was used before sign-in');
+  await ctx.close();
+});
+
+test('outputs overwritten by a late binding come back: props.status / props.error re-assert themselves', async () => {
+  // On a busy gateway a view's bidirectional bindings can start after the viewer has written its
+  // outputs, and write the view's initial (empty) values over them. The viewer must put its own
+  // values back, or a binding shows nothing until the next change (the first Perspective test
+  // used to time out this way now and then).
+  // Not signed in: the viewer's error ("Sign in to view cameras") never changes by itself, so
+  // nothing but the fix can bring the output back.
+  const { page, ctx } = await open('viewer', { signIn: false });
+  await waitOut(page, 'Status', /^error$/, 90000);
+  await page.getByRole('button', { name: 'Clear outputs' }).click();
+  // The same script marks LastEvent after clearing, so once it shows, the clear has landed.
+  await waitOut(page, 'LastEvent', /^cleared$/, 10000);
+  await waitOut(page, 'Status', /^error$/, 10000);
+  assert.notStrictEqual(await out(page, 'Error'), '', 'props.error was not put back');
   await ctx.close();
 });
 
@@ -105,6 +146,48 @@ test('the token is for this component\'s camera only', async () => {
   await ctx.close();
 });
 
+// Writes a Camera Viewer property from the browser, as any script in the page could: through
+// the component's own client-side store (found via React's internal fiber).
+function writeFromBrowser(page, key, value) {
+  return page.evaluate(([k, v]) => {
+    const el = document.querySelector('[data-component="cam.display.camera-viewer"]');
+    if (!el) return 'no viewer';
+    let f = el[Object.keys(el).find((x) => x.startsWith('__reactFiber$'))];
+    while (f && !(f.memoizedProps && f.memoizedProps.store && f.memoizedProps.store.props && f.memoizedProps.store.props.write)) f = f.return;
+    if (!f) return 'no store';
+    f.memoizedProps.store.props.write(k, v);
+    return 'ok';
+  }, [key, value]);
+}
+
+test('a camera named by the browser gets no token: rewriting deviceName client-side is refused', async () => {
+  const { page, tokens, ctx } = await open('viewerNoPtzProp');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  let tok;
+  await t.until(async () => {
+    tok = lastToken(tokens);
+    return tok && (await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status === 200;
+  }, 20000, 'a working token');
+  assert.strictEqual(await writeFromBrowser(page, 'deviceName', CAM.noPtz), 'ok');
+  // The viewer says why, the earlier token is revoked, and nothing works for the new camera.
+  await waitOut(page, 'Error', /changed from the browser/, 30000);
+  await t.until(async () => [401, 403].includes((await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status), 15000, 'the old token revoked');
+  for (const { token } of tokens) {
+    const r = await t.anon('GET', `${D}/snapshot?device=${CAM.noPtz}`, { headers: { 'X-Camera-Token': token } });
+    assert.ok([401, 403].includes(r.status), `a token works for the camera the browser named: ${r.status}`);
+  }
+  // ...and turning PTZ on from the browser does not get a PTZ token either.
+  await t.camReset();
+  assert.strictEqual(await writeFromBrowser(page, 'showPtzControls', true), 'ok');
+  await page.waitForTimeout(3000);
+  for (const { token } of tokens) {
+    const r = await t.anon('POST', `${D}/ptz/move?device=${CAM.ptz}&pan=0.5&tilt=0&zoom=0`, { headers: { 'X-Camera-Token': token } });
+    assert.ok([401, 403].includes(r.status), `PTZ allowed: ${r.status}`);
+  }
+  assert.ok(!(await t.camLog()).log.some((e) => e.op === 'ContinuousMove'));
+  await ctx.close();
+});
+
 test('the token stops working when the Perspective session signs out', async () => {
   const { page, tokens, ctx } = await open('viewerNoPtzProp');
   await waitOut(page, 'Status', /^streaming$/, 90000);
@@ -143,10 +226,47 @@ test('PTZ pad: holding Pan right moves the camera, releasing stops it', async ()
   await ctx.close();
 });
 
-test('PTZ pad is not shown for a camera without PTZ, even with showPtzControls on', async () => {
-  const { page, ctx } = await open('noPtzCamera');
+test('PTZ pad: a move the camera refuses is shown over the picture, not swallowed', async () => {
+  const { page, ctx } = await open('viewer');
   await waitOut(page, 'Status', /^streaming$/, 90000);
-  await page.waitForTimeout(2000);
+  const right = page.getByRole('button', { name: 'Pan right' });
+  await right.waitFor({ timeout: 30000 });
+  await t.camReset();
+  await t.camConfig(t.ENV.camIp, { ptzFault: true });
+  try {
+    await right.hover();
+    await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.up();
+    const notice = page.locator('[data-component="cam.display.camera-viewer"] [role=alert]', { hasText: 'PTZ failed' });
+    await notice.waitFor({ timeout: 15000 });
+    assert.match((await notice.innerText()).trim(), /^PTZ failed \(HTTP 5\d\d\)/);
+    // The camera was asked (and refused): the message is about a real attempt.
+    assert.ok((await t.camLog()).log.some((e) => e.op === 'ContinuousMove'), 'the move never reached the camera');
+    assert.strictEqual(await out(page, 'Status'), 'streaming', 'a PTZ failure must not stop the picture');
+  } finally {
+    await t.camReset();
+  }
+  await ctx.close();
+});
+
+test('objectFit: the picture is scaled as the property says (cover here, contain by default)', async () => {
+  const fit = async (name) => {
+    const { page, ctx } = await open(name);
+    await waitOut(page, 'Status', /^streaming$/, 90000);
+    const img = page.locator('[data-component="cam.display.camera-viewer"] img');
+    await t.until(async () => img.evaluate((i) => i.naturalWidth > 0), 30000, 'a frame');
+    const v = await img.evaluate((i) => getComputedStyle(i).objectFit);
+    await ctx.close();
+    return v;
+  };
+  assert.strictEqual(await fit('objectFit'), 'cover');
+  assert.strictEqual(await fit('viewerNoPtzProp'), 'contain');
+});
+
+test('PTZ pad is not shown for a camera without PTZ, even with showPtzControls on', async () => {
+  const { page, ctx, answered } = await open('noPtzCamera');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  // The viewer marks data-ptz once it knows whether the camera has PTZ.
+  await page.locator('div[data-component="cam.display.camera-viewer"][data-ptz="false"]').waitFor({ timeout: 30000 });
   assert.strictEqual(await page.getByRole('button', { name: 'Pan right' }).count(), 0);
   await ctx.close();
 });
@@ -155,7 +275,11 @@ test('Save snapshot: downloads a JPEG, with the overlay off too', async () => {
   for (const name of ['viewer', 'noOverlay']) {
     const { page, ctx } = await open(name);
     await waitOut(page, 'Status', /^streaming$/, 90000);
-    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save snapshot' }).click()]);
+    // Click first, so a button something else covers fails as such, not as a missing download.
+    const download = page.waitForEvent('download');
+    download.catch(() => {}); // awaited below; a failed click must not leave it unhandled
+    await page.getByRole('button', { name: 'Save snapshot' }).click({ timeout: 15000 });
+    const dl = await download;
     const file = await dl.path();
     const head = fs.readFileSync(file).subarray(0, 3);
     assert.deepStrictEqual([...head], [0xff, 0xd8, 0xff], `${name}: not a JPEG`);
@@ -164,6 +288,30 @@ test('Save snapshot: downloads a JPEG, with the overlay off too', async () => {
   const { page, ctx } = await open('noSave');
   await waitOut(page, 'Status', /^streaming$/, 90000);
   assert.strictEqual(await page.getByRole('button', { name: 'Save snapshot' }).count(), 0);
+  await ctx.close();
+});
+
+test('Save snapshot that cannot reach the gateway: the viewer says so, nothing downloads', async () => {
+  // How the save fails: the browser's snapshot request is cut at the network (as when the
+  // gateway is unreachable), the one failure that leaves the stream playing. A camera that does
+  // not answer does not fail a save (the gateway takes the frame from the stream instead), and
+  // signing out stops the stream along with the save button.
+  const { page, ctx } = await open('viewer');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  // A streaming (not snapshot-polling) viewer fetches a fresh snapshot to save; a snapshot
+  // viewer saves the frame it already has, which cannot fail this way.
+  assert.notStrictEqual(await out(page, 'Transport'), 'snapshot');
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  let cut = 0;
+  await page.route(/\/data\/camera-driver\/snapshot/, (route) => { cut++; return route.abort('connectionrefused'); });
+  await page.getByRole('button', { name: 'Save snapshot' }).click({ timeout: 15000 });
+  const notice = page.locator('[data-component="cam.display.camera-viewer"] [role=alert]', { hasText: 'Snapshot not saved' });
+  await notice.waitFor({ timeout: 15000 });
+  assert.match((await notice.innerText()).trim(), /^Snapshot not saved: \S/);
+  assert.ok(cut >= 1, 'the save never asked for a snapshot');
+  await t.sleep(2000);
+  assert.strictEqual(downloads, 0, 'a file was downloaded');
   await ctx.close();
 });
 
@@ -183,5 +331,114 @@ test('Camera Grid: both cells stream, each cell saves its own snapshot', async (
   await t.until(async () => (await page.locator('div[data-component="cam.display.camera-grid"] img[style*="block"]').count()) === 2, 90000, 'two cells streaming');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save snapshot' }).first().click()]);
   assert.match(dl.suggestedFilename(), new RegExp(`^${CAM.ptz}_.*\\.jpg$`));
+  await ctx.close();
+});
+
+test('Camera Grid: columns, rows and gap lay the cells out; showOverlays false hides the names', async () => {
+  const cellsOf = async (page) => {
+    const grid = page.locator('div[data-component="cam.display.camera-grid"]');
+    await t.until(async () => (await grid.locator('img[style*="block"]').count()) === 2, 90000, 'two cells streaming');
+    return { grid, boxes: await grid.locator(':scope > div').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })) };
+  };
+  // Two columns, one row, overlays on (the default): side by side, names shown.
+  let { page, ctx } = await open('grid');
+  let { grid, boxes } = await cellsOf(page);
+  assert.strictEqual(boxes.length, 2);
+  assert.ok(Math.abs(boxes[0].y - boxes[1].y) < 1 && boxes[1].x > boxes[0].x + boxes[0].w - 1, `not side by side: ${JSON.stringify(boxes)}`);
+  assert.ok((await grid.innerText()).includes(CAM.ptz), 'overlay name missing with showOverlays on');
+  await ctx.close();
+  // One column, two rows, gap 12, overlays off: stacked 12 px apart, no names.
+  ({ page, ctx } = await open('gridStacked'));
+  ({ grid, boxes } = await cellsOf(page));
+  assert.strictEqual(boxes.length, 2);
+  assert.ok(Math.abs(boxes[0].x - boxes[1].x) < 1, `not one column: ${JSON.stringify(boxes)}`);
+  assert.ok(Math.abs(boxes[1].y - (boxes[0].y + boxes[0].h) - 12) < 1, `gap is not 12 px: ${JSON.stringify(boxes)}`);
+  assert.ok(!(await grid.innerText()).includes(CAM.ptz), 'overlay name shown with showOverlays off');
+  await ctx.close();
+});
+
+test('a camera component that has left the page stops asking for tokens', async () => {
+  const { page, ctx, authRequests } = await open('viewer', { fast: true });
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  assert.ok(authRequests.length >= 1, 'no token request seen on the websocket (the check would prove nothing)');
+  await page.getByRole('button', { name: 'Leave page' }).click();
+  await page.getByText('No camera here').waitFor({ timeout: 30000 });
+  const left = Date.now() + 1000; // a request already on its way may still go out
+  // Twice the refresh a token schedules at 80 % of its 120 s life (96 s, scaled to 4.8 s).
+  await page.waitForTimeout(2 * 96000 * FAST);
+  const after = authRequests.filter((ts) => ts > left);
+  assert.strictEqual(after.length, 0, `${after.length} token request(s) after the viewer left the page`);
+  await ctx.close();
+});
+
+test('after a long silence from the gateway the viewer plays again by itself, no reload', async () => {
+  const gate = { drop: false, dropped: 0 };
+  const { page, ctx } = await open('viewerNoPtzProp', { gate, fast: true });
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  const loads = [];
+  page.on('load', () => loads.push(Date.now()));
+  // 200 s (scaled) without a token reply: past the token's refresh (at most 96 s in) plus the
+  // eight quick retries after it, so the steady slow retry is what has to bring it back.
+  const outage = 200000 * FAST;
+  gate.drop = true;
+  const silentFrom = Date.now();
+  await waitOut(page, 'Status', /^error$/, outage + 30000);
+  await page.waitForTimeout(Math.max(0, outage - (Date.now() - silentFrom)));
+  assert.ok(gate.dropped >= 8, `only ${gate.dropped} token replies dropped (the cap was not reached)`);
+  gate.drop = false;
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  assert.deepStrictEqual(loads, [], 'the page reloaded');
+  await ctx.close();
+});
+
+test('onError fires once per error episode, not again on each token refresh', async () => {
+  const { page, ctx } = await open('bad', { fast: true });
+  await waitOut(page, 'Status', /^error$/, 90000);
+  // Three token refreshes at the 1/20 pace (one per 4.8 s), each restarting the stream.
+  const events = Number(await out(page, 'Events'));
+  await page.waitForTimeout(3 * 96000 * FAST + 1000);
+  assert.ok(Number(await out(page, 'Events')) > events, 'no restart happened (the check would prove nothing)');
+  assert.strictEqual(await out(page, 'Errors'), '1');
+  await ctx.close();
+});
+
+test('a stream viewer in error starts again by itself when a new token arrives', async () => {
+  // A stream viewer (WebRTC here; this headless Chromium has no H.264 for MSE) does not poll,
+  // so once in error only a restart brings it back.
+  const gate = { drop: false, dropped: 0 };
+  const { page, ctx } = await open('viewerStream', { fast: true, gate });
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  assert.strictEqual(await out(page, 'Transport'), 'webrtc');
+  // Token replies lost: the gateway's next mint (its refresh, 4.8 s at this pace) revokes the
+  // token the page holds, and a restart now fails: the viewer is in error.
+  gate.drop = true;
+  await t.until(async () => gate.dropped >= 1, 30000, 'a token reply to be dropped');
+  // Restart the viewer so it needs the (revoked) token: change a property that restarts the
+  // stream without changing its transport (snapshotInterval; not a token-scope property), so
+  // the viewer stays WebRTC-only and cannot recover by snapshot polling.
+  await page.evaluate(() => {
+    const el = document.querySelector('[data-component="cam.display.camera-viewer"]');
+    let f = el[Object.keys(el).find((x) => x.startsWith('__reactFiber$'))];
+    while (f && !(f.memoizedProps && f.memoizedProps.store && f.memoizedProps.store.props)) f = f.return;
+    f.memoizedProps.store.props.write('snapshotInterval', 2000);
+  });
+  await waitOut(page, 'Status', /^error$/, 60000);
+  // Replies come back. Nobody presses Retry: the new token must restart the viewer.
+  gate.drop = false;
+  try {
+    await waitOut(page, 'Status', /^streaming$/, 60000);
+  } catch (e) {
+    throw new Error(`${e.message}; error shown: ${await out(page, 'Error')}`);
+  }
+  await ctx.close();
+});
+
+test('onError fires again when the viewer moves to another failing camera', async () => {
+  const { page, ctx } = await open('bad');
+  await waitOut(page, 'Status', /^error$/, 90000);
+  await t.until(async () => (await out(page, 'Errors')) === '1', 15000, 'the first onError');
+  // Bad camera A to bad camera B: a new failure, so a new onError.
+  await page.getByRole('button', { name: 'Switch camera' }).click();
+  await t.until(async () => (await out(page, 'Errors')) === '2', 60000, 'onError for the second camera');
   await ctx.close();
 });

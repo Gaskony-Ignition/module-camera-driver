@@ -40,8 +40,6 @@ tab of this module's GitHub repository, naming the module version and platform.
 |---|---|---|
 | Apache HttpComponents Client (httpclient5) | 5.6.5 | Apache License 2.0 |
 | Apache HttpComponents Core (httpcore5, httpcore5-h2) | 5.5 | Apache License 2.0 |
-| Gson | 2.15.0 | Apache License 2.0 |
-| Error Prone annotations | 2.50.0 | Apache License 2.0 |
 
 ## Browser code bundled in the web UI
 

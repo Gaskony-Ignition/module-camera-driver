@@ -156,7 +156,7 @@ graph TD
     end
 
     subgraph sec["auth/ — security"]
-        authmgr["AuthenticationManager"]
+        authmgr["CameraAccess<br/>(route access strategies)"]
         tokstore["SessionTokenStore<br/>(Perspective tokens)"]
         rl["RateLimiter"]
     end
@@ -181,7 +181,7 @@ graph TD
     routes --> snap
     routes --> strm
     routes --> diag
-    snap --> authmgr
+    routes -->|"each route mounted with"| authmgr
     snap --> rl
     snap --> go2rtc
     strm --> go2rtc
@@ -200,7 +200,7 @@ graph TD
   and OPC-UA nodes. See [§5](#5-device-connection-flow).
 - **`Go2RtcManager`** — wraps an external `go2rtc` process (+ ffmpeg) that does the RTSP transcoding.
 - **`CameraRoutes` + handlers** — the `/data/camera-driver/*` HTTP API for browsers/Perspective.
-- **`AuthenticationManager` + `RateLimiter`** — every HTTP request passes through these first.
+- **`CameraAccess` + `RateLimiter`** — the gateway checks every route with its `CameraAccess` strategy (Read/Write permission or a camera token) before the handler runs; the handler then applies the rate limit.
 - **`SessionTokenStore`** — short-lived 256-bit tokens for Perspective components (see [§11](#11-perspective-component-authentication)).
 - **`CameraComponentDelegate`** — gateway-side delegate per rendered Perspective component; mints a token and fires it to the client on startup and on request.
 
@@ -299,7 +299,7 @@ to actually get an image.
 sequenceDiagram
     participant B as Browser / Perspective
     participant H as SnapshotHandler
-    participant A as AuthenticationManager
+    participant A as Gateway route check (CameraAccess)
     participant R as RateLimiter
     participant Cache as Coalescing cache<br/>(in-flight + TTL)
     participant D as CameraDevice

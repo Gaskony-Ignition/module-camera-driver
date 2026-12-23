@@ -121,6 +121,7 @@ function GridGroupModal({ isOpen, onClose, onCreate, groups = [], onRename, onDe
       <label htmlFor="grid-group-name-input">New group name</label>
       <input
         id="grid-group-name-input"
+        data-autofocus
         ref={inputRef}
         type="text"
         className="form-input"

@@ -1,6 +1,6 @@
 # Ignition Camera Driver Module
 
-A single unified **Camera** device type for Ignition 8.3 that brings live video, PTZ control, and camera health straight into the platform — no separate VMS window, no vendor lock-in.
+A single unified **Camera** device type for Ignition 8.3 (with a separate file for the Ignition 2027 beta) that brings live video, PTZ control, and camera health straight into the platform — no separate VMS window, no vendor lock-in.
 
 > **Not an Inductive Automation product, and not supported by Inductive Automation.** Independent work, largely built with AI tools and tested for one purpose on a limited subset of gateway versions and platforms. Take the ideas; fork and review it before it goes near production. Feedback is welcome in Issues; improvements are made where possible, but no support is guaranteed. [NOTICE.md](NOTICE.md) says more.
 
@@ -22,32 +22,22 @@ release decision.
 
 ## What it looks like
 
-Every camera pictured below is one of four synthetic RTSP test sources
-(`DemoLoadingDock`, `DemoYardCam`, `DemoGateCam`, `DemoProcessLine`), each an
-ffmpeg test pattern. No physical camera is needed (`scripts/demo-cameras.sh`
-in *How to use it* stands up two).
+Every camera pictured is synthetic: the real-gateway test suite's two ffmpeg test patterns
+(colour bars and a moving test card), served by MediaMTX in Docker. No physical camera is
+needed (`scripts/demo-cameras.sh` in *How to use it* stands up two).
 
-**Camera device detail** — the Connection Browser's device list for all four
-devices. It shows exactly what the module discovers per device: each one's
-RTSP media profile (H.264) with Snapshot/Stream/Copy URI actions. (ONVIF
-discovery — manufacturer/model/firmware/serial and multi-profile enumeration —
-is a real capability of the module against ONVIF hardware; it isn't pictured
-here because it needs physical ONVIF hardware to demonstrate honestly.)
+**Cameras view** — the Connection Browser's device list: each device's status, its RTSP media
+profile and the Snapshot, Stream, Copy URI and Test connection actions.
 
-![Camera device list showing RTSP media profiles for the four synthetic devices](docs/images/camera-devices-list.png)
+![Connection Browser Cameras view listing four synthetic camera devices](docs/images/camera-devices-list.png)
 
-**Gateway Live View grid** — the Connection Browser's built-in multi-camera
-grid, streaming all four devices at once, each with a distinct pattern:
-`DemoLoadingDock` (colour bars with a running counter), `DemoYardCam` (SMPTE HD
-bars), `DemoGateCam` (bars with a moving sweep and a burnt-in timecode) and
-`DemoProcessLine` (a Game of Life pattern that changes every frame).
+**Gateway Live View grid** — the Connection Browser's multi-camera grid, streaming four
+devices at once.
 
 ![Gateway Live View grid with four tiles each showing live synthetic test video](docs/images/gateway-live-view-grid.png)
 
-**Perspective `CameraViewer` and `CameraGrid` components** — the same video,
-now embedded in a Perspective page next to whatever process data it belongs
-with. On the left is a single `CameraViewer` bound to `DemoLoadingDock`; on the
-right a 2×2 `CameraGrid` streams all four devices at once.
+**Perspective `CameraViewer` and `CameraGrid` components** — the same video on a Perspective
+page: a single `CameraViewer` on the left, a 2×2 `CameraGrid` on the right.
 
 ![Perspective view with a CameraViewer component on the left and a four-camera CameraGrid on the right, all showing live video](docs/images/perspective-camera-viewer-grid.png)
 
@@ -94,9 +84,13 @@ auto-detected via ONVIF when enabled.
 
 ### 1. Install
 
-Install the `.modl` on the gateway's Modules page. Each release is two files: `CameraDriver-<version>.modl`
-for Ignition 8.3 and `CameraDriver-<version>-ignition2027.modl` for Ignition 2027 (2027.2.0 or later).
-A gateway refuses the other major's file ("requires Ignition ... and is not compatible with ..."). Upgrading from 3.x: read
+Install the `.modl` for your gateway's version on its Modules page:
+`CameraDriver-<version>.modl` is for Ignition 8.3, `CameraDriver-<version>-ignition2027.modl` for
+Ignition 2027 (same code). To build the 2027 file yourself, run `./gradlew build -Ptarget2027`.
+Ignition 2027 is a beta (pre-release) from Inductive Automation: the 2027 file is tested on
+2027.2.0-beta4 only and may need rebuilding for the final 2027 release. A gateway refuses the other
+version's file: the module does not start and the gateway log says it requires another Ignition version.
+Upgrading from 3.x: read
 the 4.0.0 notes in [CHANGELOG.md](CHANGELOG.md) first (removed device-type alias,
 removed API keys, new permissions).
 
@@ -151,44 +145,11 @@ HTTP endpoint and component reference, and
 
 ---
 
-## Configuration Fields
+## Reference
 
-All fields belong to the single **Camera** device type.
-
-**General**: Device Name, Enabled
-
-**Connection**: IP Address, ONVIF Port, Username, Password, Connection Timeout
-
-**Streams** (connection methods): RTSP Stream, Snapshot, MJPEG Stream, ONVIF / PTZ
-
-**Advanced**: RTSP URL Override, Snapshot URL Override, MJPEG URL (MJPEG is never guessed), Use HTTPS, SSL/TLS Validation Mode (Strict or Insecure, for every request to the camera), Poll Interval (ONVIF only)
-
-## HTTP Endpoints
-
-All endpoints are at `/data/camera-driver/*`. The gateway checks each against its own Read or Write
-permission (or a Perspective component's camera token) except `/auth-status`, which reports whether the
-caller is authenticated, and `/mse-player.js`, a static script the player page loads. Who may call what:
-[SECURITY.md](SECURITY.md#who-may-call-what).
-
-| Endpoint | Description |
-| ---------- | ------------- |
-| `/data/camera-driver/snapshot?device=X&profile=Y` | JPEG snapshot |
-| `/data/camera-driver/stream?device=X&profile=Y&fps=Z` | Live stream (fMP4/MJPEG fallback chain) |
-| `POST /data/camera-driver/webrtc?device=X` | WebRTC SDP signaling (offer in, answer out) |
-| `POST /data/camera-driver/ptz/move?device=X&pan=&tilt=&zoom=` | PTZ continuous move (hold) |
-| `POST /data/camera-driver/ptz/stop?device=X` | PTZ stop (release) |
-| `/data/camera-driver/ptz/status?device=X` | Current PTZ position |
-| `/data/camera-driver/devices` | List all devices |
-| `/data/camera-driver/device/:name/status` | Device status (with the reason when in error) |
-| `/data/camera-driver/device/:name/test` | Try each connection method now |
-| `/data/camera-driver/connection-browser` | Connection Browser UI |
-| `/data/camera-driver/player` | Stand-alone live player page |
-| `/data/camera-driver/mse-player.js` | Player script used by the player page (no authentication) |
-| `/data/camera-driver/auth-status` | `{"authenticated": true/false}` for the caller (no authentication) |
-| `/data/camera-driver/diagnostics` | go2rtc and per-device diagnostics |
-| `/data/camera-driver/logs/gateway` | This module's recent log lines (administrators) |
-| `/data/camera-driver/health` | Health check |
-| `/data/camera-driver/metrics` | Per-camera resource metrics |
+- Device settings (every field of the **Camera** device type) and the HTTP endpoints at
+  `/data/camera-driver/*`: [docs/USAGE.md](docs/USAGE.md).
+- Who may call which endpoint, ports and listeners, hardening: [SECURITY.md](SECURITY.md).
 
 ## Current Status
 
@@ -226,7 +187,7 @@ The gateway UI, the standalone dedicated page and the Perspective `CameraViewer`
 ./gradlew test               # Run tests
 ./gradlew clean build test   # Build and test
 # Output: build/CameraDriver-4.0.0.modl (CameraDriver-4.0.0.unsigned.modl without a signing key)
-./gradlew clean build -Ptarget2027   # The Ignition 2027 file: build/CameraDriver-4.0.0-ignition2027.modl (required version 2027.2.0)
+./gradlew build -Ptarget2027 # the Ignition 2027 file: build/CameraDriver-4.0.0-ignition2027.modl
 ```
 
 ## License

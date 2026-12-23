@@ -104,8 +104,10 @@ function Sidebar({ activeView, onViewChange, moduleVersion }: SidebarProps) {
       <button
         className="nav-sidebar-dedicated-btn"
         onClick={() => window.open('/res/camera-driver/standalone.html', '_blank')}
-        title="Open dedicated full-page view"
-        aria-label="Open dedicated full-page view"
+        title="Dedicated Page: open the full-page view in a new tab"
+        // Starts with the visible text, so speech users can say what they see
+        // (WCAG 2.5.3 Label in Name); the label stays when the sidebar collapses.
+        aria-label="Dedicated Page: open the full-page view in a new tab"
       >
         <ExternalLink size={14} />
         <span className="nav-sidebar-dedicated-label">Dedicated Page</span>

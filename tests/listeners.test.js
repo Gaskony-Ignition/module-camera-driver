@@ -34,7 +34,8 @@ test.before(async () => {
   await t.until(async () => (await t.api(session.ctx, 'GET', `/data/camera-driver/snapshot?device=${DEV}`)).status === 200, 90000, 'a snapshot from go2rtc');
 });
 test.after(async () => {
-  await t.deleteDevice(session.page, DEV).catch(() => {});
+  // (No session when a TEST_PATTERN matched none of these tests and before() never ran.)
+  if (session) await t.deleteDevice(session.page, DEV).catch(() => {});
   await t.closeBrowser();
 });
 

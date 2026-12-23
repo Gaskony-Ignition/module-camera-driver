@@ -127,7 +127,7 @@ public final class ConnectionTester {
                     EntityUtils.consumeQuietly(entity);
                 }
                 if (code == 401 || code == 403) {
-                    return new Result(method, false, "the camera rejected the user name or password at " + shown);
+                    return new Result(method, false, REJECTED + " at " + shown);
                 }
                 if (code != 200) {
                     return new Result(method, false, "HTTP " + code + " from " + shown);
@@ -141,6 +141,14 @@ public final class ConnectionTester {
         } catch (Exception e) {
             return new Result(method, false, describe(e, shown));
         }
+    }
+
+    /** How every refused-credentials result starts (ONVIF's CameraAuthException says the same). */
+    static final String REJECTED = "the camera rejected the user name or password";
+
+    /** True when a method failed because the camera refused the user name or password. */
+    public static boolean credentialsRejected(List<Result> results) {
+        return results.stream().anyMatch(r -> Boolean.FALSE.equals(r.ok()) && r.detail() != null && r.detail().startsWith(REJECTED));
     }
 
     /** Plain words for the usual failures. */

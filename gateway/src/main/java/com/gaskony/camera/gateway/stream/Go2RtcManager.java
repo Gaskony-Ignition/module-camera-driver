@@ -596,7 +596,10 @@ public class Go2RtcManager {
         }
 
         try {
-            String url = String.format("http://127.0.0.1:%d/api/streams?name=%s",
+            // go2rtc deletes by `src` (the stream's name). `name=` is answered 200 and deletes
+            // nothing, which left every deleted or disabled camera's stream, credentials in
+            // its source URL, in go2rtc until the gateway restarted.
+            String url = String.format("http://127.0.0.1:%d/api/streams?src=%s",
                 port,
                 URLEncoder.encode(streamName, StandardCharsets.UTF_8));
 
@@ -964,6 +967,26 @@ public class Go2RtcManager {
             }
         }
         return result;
+    }
+
+    /**
+     * Removes every go2rtc stream whose name is not in {@code keep}. The list of streams is read
+     * before {@code keep} is asked for, so a device that registered and then added its stream
+     * meanwhile is in {@code keep}; one that has gone is removed. Returns the names removed.
+     */
+    public java.util.List<String> removeStreamsExcept(java.util.function.Supplier<java.util.Set<String>> keep) {
+        java.util.List<String> removed = new java.util.ArrayList<>();
+        if (!isAvailable()) {
+            return removed;
+        }
+        java.util.Set<String> present = getStreamsByName().keySet();
+        java.util.Set<String> wanted = keep.get();
+        for (String name : present) {
+            if (!wanted.contains(name) && removeStream(name)) {
+                removed.add(name);
+            }
+        }
+        return removed;
     }
 
     /**

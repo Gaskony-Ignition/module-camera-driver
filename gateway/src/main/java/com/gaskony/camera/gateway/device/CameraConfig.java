@@ -170,9 +170,8 @@ public record CameraConfig(General general, Connection connection, Streams strea
             return displayName;
         }
 
-        @Override
-        public String toString() {
-            return displayName;
-        }
+        // No toString() override: the form schema's "enum" is built from toString(), and it
+        // must hold the constant names that profiles save and the choice ids use (it held the
+        // display strings until 4.0.0, so the three disagreed).
     }
 }

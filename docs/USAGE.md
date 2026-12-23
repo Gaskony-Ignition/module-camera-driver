@@ -6,6 +6,37 @@ Replace `your-gateway:8088` with your gateway address. Who may call each route i
 
 ---
 
+## Device settings
+
+All fields belong to the single **Camera** device type.
+
+**General**: Device Name, Enabled
+
+**Connection**: IP Address, ONVIF Port, Username, Password, Connection Timeout
+
+**Streams** (connection methods): RTSP Stream, Snapshot, MJPEG Stream, ONVIF / PTZ
+
+**Advanced**: RTSP URL Override, Snapshot URL Override, MJPEG URL (MJPEG is never guessed), Use HTTPS, SSL/TLS Validation Mode (Strict or Insecure, for every request to the camera), Poll Interval (ONVIF only)
+
+## How a device checks its camera
+
+A running device checks its camera when it starts and then every 30 seconds: each switched-on
+method is tried once (an ONVIF `GetDeviceInformation`, a snapshot request, an MJPEG request
+that reads only the headers, and for RTSP one frame that the bundled go2rtc pulls from the
+stream). The status shows **Running**, or **Error:** with the reason, and the OPC UA node
+`Status/ConnectionStatus` follows it.
+
+- **Cost.** Per camera, every 30 seconds: one short request per switched-on method; for RTSP
+  that is an RTSP session and one decoded frame. A camera that does not answer holds its check
+  for up to the Connection Timeout per method. Checks run on two threads of their own
+  (`camera-recheck-1`, `-2`), separate from the threads that start devices, so many slow
+  cameras delay each other's checks but never a device being added or saved.
+- **A refused password is not retried.** When the camera refuses the user name or password,
+  the device stops checking, and its status ends "not checked again until the device is saved",
+  because many cameras lock the account, or the gateway's address, after a few refused logins.
+  Fix the password and save the device; it checks again at once. The Test connection button
+  still tries when you press it.
+
 ## Endpoint Reference
 
 ### GET /snapshot

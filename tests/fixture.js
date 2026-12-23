@@ -24,6 +24,13 @@ function viewerView(props) {
       children: [
         button('SignIn', 'Sign in', 'system.perspective.login()'),
         button('SignOut', 'Sign out', 'system.perspective.logout()'),
+        // Leaves the camera page inside the same session (the client stays loaded).
+        button('Leave', 'Leave page', "system.perspective.navigate('/c/empty')"),
+        // Points the viewer at another camera the way a view would (a script, not the browser).
+        button('Switch', 'Switch camera', "self.getSibling('Viewer').props.deviceName = 'BadCam2'"),
+        // What a binding does when it starts after the viewer has already written its outputs:
+        // puts the view's (empty) values into them.
+        button('Clear', 'Clear outputs', "self.view.custom.status = ''\n\tself.view.custom.error = ''\n\tself.view.custom.lastEvent = 'cleared'"),
         label('Status', 'view.custom.status'),
         label('Error', 'view.custom.error'),
         label('Transport', 'view.custom.transport'),
@@ -32,8 +39,11 @@ function viewerView(props) {
         label('Errors', 'view.custom.errors'),
         {
           meta: { name: 'Viewer' },
-          // Clear of the Perspective app bar's handle at the bottom of a 1366 x 640 page.
-          position: { basis: '360px', grow: 0, shrink: 0 },
+          // Clear of the Perspective app bar's handle at the bottom of a 1366 x 640 page, which
+          // otherwise takes the clicks meant for the viewer's save button: 5 buttons x 30 px and
+          // 6 labels x 22 px above it end at 282 px, so the viewer ends at 582 px. Recheck when
+          // adding a control above it.
+          position: { basis: '300px', grow: 0, shrink: 0 },
           props,
           // The outputs, bound back to the view so the labels above can show them.
           propConfig: {
@@ -75,15 +85,24 @@ function gridView(props) {
 }
 
 // The device names tests/perspective.test.js creates.
-const CAM = { ptz: 'PCam', noPtz: 'NoPtzCam', bad: 'BadCam' };
+const CAM = { ptz: 'PCam', noPtz: 'NoPtzCam', bad: 'BadCam', bad2: 'BadCam2' };
 const cases = {
   viewer: viewerView({ deviceName: CAM.ptz, mode: 'auto', showPtzControls: true }),
+  // A stream (not snapshot) viewer: it does not poll, so only a restart can recover it.
+  // WebRTC, as this headless Chromium has no H.264 for MSE.
+  viewerStream: viewerView({ deviceName: CAM.ptz, mode: 'webrtc', showPtzControls: false }),
   viewerNoPtzProp: viewerView({ deviceName: CAM.ptz, mode: 'snapshot', snapshotInterval: 1000, showPtzControls: false }),
   noPtzCamera: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showPtzControls: true }),
   noOverlay: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showOverlay: false, showSaveButton: true }),
   noSave: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showSaveButton: false }),
   bad: viewerView({ deviceName: CAM.bad, mode: 'snapshot', snapshotInterval: 1000 }),
+  objectFit: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, objectFit: 'cover' }),
+  empty: { custom: {}, params: {}, props: { defaultSize: { height: 640, width: 1366 } },
+    root: { children: [{ meta: { name: 'Nothing' }, position: { basis: '22px', grow: 0, shrink: 0 }, props: { text: 'No camera here' }, type: 'ia.display.label' }],
+      meta: { name: 'root' }, props: { direction: 'column' }, type: 'ia.container.flex' } },
   grid: gridView({ columns: 2, rows: 1, cameras: [CAM.ptz, CAM.noPtz], mode: 'snapshot', snapshotInterval: 1000 }),
+  // The same cameras stacked: one column, two rows, a 12 px gap, no overlays.
+  gridStacked: gridView({ columns: 1, rows: 2, gap: 12, showOverlays: false, cameras: [CAM.ptz, CAM.noPtz], mode: 'snapshot', snapshotInterval: 1000 }),
 };
 
 function write(file, data) {

@@ -84,6 +84,9 @@ Camera Viewer and Camera Grid get a token from their gateway-side delegate and s
 in. Each token:
 
 - covers the camera named in the Viewer's `deviceName`, or the Grid's `cameras`, and no other;
+  if the browser itself writes `deviceName`, `cameras` or `showPtzControls` (rather than the
+  view's design, a binding or a script), the component's token is revoked and it gets no new
+  one until the view is reloaded;
 - allows PTZ only for a Viewer whose `showPtzControls` is on;
 - is accepted only on the view routes and PTZ above, never on `/devices`, the log, diagnostics
   or the test route;

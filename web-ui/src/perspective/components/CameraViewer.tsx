@@ -12,6 +12,7 @@ import { CAMERA_THEME } from '../theme';
 import { API } from '../../api/paths';
 import { CameraAuthDelegate, TokenHolder, cameraAuthHeaders, delegateOf, holderOf, useCameraToken } from '../cameraAuth';
 import { CameraStreamEngine } from '../../utils/CameraStreamEngine';
+import { ErrorEpisode } from '../errorEpisode';
 
 export const CAMERA_VIEWER_TYPE = 'cam.display.camera-viewer';
 
@@ -24,6 +25,10 @@ interface CameraViewerProps extends ComponentProps {
         objectFit: 'contain' | 'cover' | 'fill';
         showSaveButton: boolean;
         showPtzControls: boolean;
+        // The outputs as the property tree holds them now (see the re-assert effect).
+        statusOut?: string;
+        errorOut?: string;
+        transportOut?: string;
     };
 }
 
@@ -99,11 +104,23 @@ export function useCameraStream(
         return cleanup;
     }, [start, cleanup, hasToken]);
 
+    // A new token while in error (the old one expired during an outage) starts again, so the
+    // viewer recovers when the gateway is back without anyone pressing Retry.
+    const statusRef = useRef<StreamStatus>(status);
+    statusRef.current = status;
+    useEffect(() => {
+        if (token !== null && statusRef.current === 'error') start();
+        // Only a token change should trigger this; start() is current via the closure.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [token]);
+
     return { status, error, activeMode, retry: start };
 }
 
 /** Asks the component's gateway delegate for a token for its current properties. */
 export function useTokenForProps(store: unknown, key: string) {
+    // When the component leaves the page, its delegate must stop asking the gateway.
+    useEffect(() => () => delegateOf(store)?.dispose(), [store]);
     useEffect(() => {
         const delegate = delegateOf(store);
         if (!delegate) return;
@@ -118,7 +135,8 @@ export function saveSnapshot(
     deviceName: string,
     activeMode: ActiveTransport,
     imgRef: React.RefObject<HTMLImageElement | null>,
-    holder: TokenHolder
+    holder: TokenHolder,
+    onFail: (message: string) => void = () => undefined
 ) {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const filename = `${deviceName}_${timestamp}.jpg`;
@@ -146,7 +164,7 @@ export function saveSnapshot(
                 // blob; give it time.
                 window.setTimeout(() => URL.revokeObjectURL(url), 10000);
             })
-            .catch(() => { /* nothing to save; the viewer's status already shows any error */ });
+            .catch((e: unknown) => onFail(`Snapshot not saved: ${e instanceof Error ? e.message : String(e)}`));
     }
 }
 
@@ -377,7 +395,7 @@ const styles = {
         bottom: 6,
         right: 6,
     },
-    ptzError: {
+    notice: {
         position: 'absolute' as const,
         top: 8,
         left: 8,
@@ -430,12 +448,17 @@ function CameraViewerComponent(props: CameraViewerProps) {
 
     const { status, error, activeMode, retry } = useCameraStream(deviceName, mode, snapshotInterval, videoRef, imgRef, holder);
     const hasPtz = useHasPtz(deviceName, holder, showPtzControls);
-    const [ptzError, setPtzError] = useState<string>('');
+    // A short-lived message about an action the user just took (a PTZ move or a snapshot save
+    // that failed), shown over the top of the picture where they are looking.
+    const [notice, setNotice] = useState<string>('');
     useEffect(() => {
-        if (!ptzError) return;
-        const t = window.setTimeout(() => setPtzError(''), 5000);
+        if (!notice) return;
+        const t = window.setTimeout(() => setNotice(''), 5000);
         return () => window.clearTimeout(t);
-    }, [ptzError]);
+    }, [notice]);
+
+    // onError fires once per error episode (see ErrorEpisode).
+    const episodeRef = useRef(new ErrorEpisode());
 
     // Outputs for bindings and scripts: props.status / props.error, and component events.
     useEffect(() => {
@@ -451,17 +474,35 @@ function CameraViewerComponent(props: CameraViewerProps) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const events = (props as any).componentEvents;
             events?.fireComponentEvent?.('onStatusChange', { status, error, transport: activeMode ?? '' });
-            if (status === 'error') events?.fireComponentEvent?.('onError', { error });
+            if (episodeRef.current.shouldReport(status, deviceName)) {
+                events?.fireComponentEvent?.('onError', { error });
+            }
         } catch {
             // Same as above.
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status, error, activeMode]);
 
+    // A view's bidirectional bindings can start after the write above (a busy gateway) and put
+    // the view's initial values into the outputs. Put ours back whenever the tree disagrees; no
+    // events fire, as nothing changed in the viewer.
+    const { statusOut, errorOut, transportOut } = props.props;
+    useEffect(() => {
+        const store = props.store;
+        try {
+            if (statusOut !== undefined && statusOut !== status) store?.props?.write?.('status', status);
+            if (errorOut !== undefined && errorOut !== error) store?.props?.write?.('error', error);
+            if (transportOut !== undefined && transportOut !== (activeMode ?? '')) store?.props?.write?.('transport', activeMode ?? '');
+        } catch {
+            // Designer preview without a live store: nothing to write to.
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [statusOut, errorOut, transportOut, status, error, activeMode]);
+
     const saveButton = showSaveButton && deviceName && status === 'streaming' && (
         <button
             style={styles.saveBtn}
-            onClick={() => saveSnapshot(deviceName, activeMode, imgRef, holder)}
+            onClick={() => saveSnapshot(deviceName, activeMode, imgRef, holder, setNotice)}
             title="Save snapshot"
             aria-label="Save snapshot"
         >
@@ -470,7 +511,8 @@ function CameraViewerComponent(props: CameraViewerProps) {
     );
 
     return (
-        <div {...emitProps}>
+        // data-ptz: whether the PTZ capability is known yet (tests and styling can wait on it).
+        <div {...emitProps} data-ptz={!showPtzControls ? 'off' : hasPtz === null ? 'unknown' : String(hasPtz)}>
             {/* Always render both video and img so refs are available for auto-mode fallback */}
             <video
                 ref={videoRef}
@@ -520,11 +562,11 @@ function CameraViewerComponent(props: CameraViewerProps) {
             )}
 
             {showPtzControls && deviceName && status === 'streaming' && hasPtz === true && (
-                <PtzControls deviceName={deviceName} holder={holder} onError={setPtzError} />
+                <PtzControls deviceName={deviceName} holder={holder} onError={setNotice} />
             )}
 
-            {ptzError && (
-                <div style={styles.ptzError} role="alert">{ptzError}</div>
+            {notice && (
+                <div style={styles.notice} role="alert">{notice}</div>
             )}
         </div>
     );
@@ -554,6 +596,9 @@ export class CameraViewerMeta implements ComponentMeta {
             objectFit: tree.readString('objectFit', 'contain') as 'contain' | 'cover' | 'fill',
             showSaveButton: tree.readBoolean('showSaveButton', true),
             showPtzControls: tree.readBoolean('showPtzControls', false),
+            statusOut: tree.readString('status', ''),
+            errorOut: tree.readString('error', ''),
+            transportOut: tree.readString('transport', ''),
         };
     }
 

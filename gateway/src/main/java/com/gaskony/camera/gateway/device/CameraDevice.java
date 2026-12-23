@@ -137,6 +137,13 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
 
     private volatile boolean go2RtcStreamRegistered = false;
 
+    /**
+     * Held while this device adds or removes its go2rtc stream, and while shutdown sets
+     * {@link #stopped}: a start-up still probing on another thread must not add the stream
+     * (camera credentials in its source URL) after shutdown has removed it.
+     */
+    private final Object streamLock = new Object();
+
     public CameraDevice(DeviceContext context, CameraConfig config, Go2RtcManager go2RtcManager) {
         super(context.getServer());
 
@@ -181,6 +188,8 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
             context.getName());
 
         CameraExtensionPoint.getProbeExecutor().submit(this::performStartupAsync);
+        // A device created or saved is the moment a deleted (disabled) camera's stream may remain.
+        CameraExtensionPoint.reconcileGo2RtcStreams(go2RtcManager);
     }
 
     /**
@@ -198,6 +207,9 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
     }
 
     private void performStartup() throws Exception {
+        if (stopped) {
+            return; // deleted or disabled before its start-up got a probe thread
+        }
         deviceStatus = DeviceStatus.CONNECTING.displayName();
 
         String ipAddress = config.connection().ipAddress();
@@ -293,8 +305,7 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         if (effectiveRtspUrl != null && go2RtcManager != null) {
             String authenticatedRtspUrl = getAuthenticatedUrl(effectiveRtspUrl);
             if (go2RtcManager.isAvailable()) {
-                go2RtcStreamRegistered = go2RtcManager.addStream(context.getName(), authenticatedRtspUrl);
-                if (go2RtcStreamRegistered) {
+                if (registerStream(authenticatedRtspUrl)) {
                     logger.info("RTSP stream registered with go2rtc: {}", context.getName());
                 }
             } else {
@@ -323,8 +334,9 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         }
 
         // Running only if the camera really answers on at least one switched-on method; a
-        // wrong address or password used to show "Running" here regardless.
-        checkConnectionAndSetStatus();
+        // wrong address or password used to show "Running" here regardless. Checked again every
+        // RECHECK_DELAY_S, so a camera that goes away later shows Error (and Running when back).
+        recheckLoop();
 
         logger.info("=== Camera {} started: RTSP={}, Snapshot={}, MJPEG={}, ONVIF={}, PTZ={}, go2rtc={} ===",
             context.getName(),
@@ -843,7 +855,10 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
 
     // ── Connection check ──
 
-    /** How long a device in error waits before checking the camera again. */
+    /** Added to an Error status after a refused login (see {@link #recheckLoop()}). */
+    static final String NOT_RECHECKED = "not checked again until the device is saved";
+
+    /** How long a device waits before checking the camera again. */
     private static final long RECHECK_DELAY_S = 30;
 
     /**
@@ -867,29 +882,59 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         return lastConnectionCheck;
     }
 
+    /** Checks now, then again every RECHECK_DELAY_S until the device stops (one chain per device). */
+    private void recheckLoop() {
+        if (stopped) {
+            return;
+        }
+        checkConnectionAndSetStatus();
+        // A refused login is not retried: many cameras lock the account (or the address) after a
+        // few, and would stay locked after the password is fixed. Saving the device starts a new
+        // instance, which checks again.
+        if (ConnectionTester.credentialsRejected(lastConnectionCheck)) {
+            if (!deviceStatus.startsWith(DeviceStatus.RUNNING.displayName())) {
+                deviceStatus = deviceStatus + "; " + NOT_RECHECKED;
+            }
+            logger.warn("Camera {} refused the user name or password: not checked again until the device is saved",
+                context.getName());
+            return;
+        }
+        java.util.concurrent.CompletableFuture.delayedExecutor(RECHECK_DELAY_S, java.util.concurrent.TimeUnit.SECONDS,
+            CameraExtensionPoint.getRecheckExecutor()).execute(this::recheckLoop);
+    }
+
     private void checkConnectionAndSetStatus() {
         if (stopped) {
             return;
         }
         List<ConnectionTester.Result> results = testConnection();
+        String before = deviceStatus;
+        String problems = ConnectionTester.summary(results);
+        // The OPC Status/ConnectionStatus node follows every check (it used to say "Connected"
+        // from start-up on, whatever the camera did afterwards).
+        String opcStatus = ConnectionTester.anyWorks(results) ? "Connected" : "Error";
+        try {
+            if (onvifAddressSpaceBuilder != null) {
+                onvifAddressSpaceBuilder.updateVariableValue("Status/ConnectionStatus", opcStatus);
+            }
+            if (genericAddressSpaceBuilder != null) {
+                genericAddressSpaceBuilder.updateVariableValue("Status/ConnectionStatus", opcStatus);
+            }
+        } catch (Exception e) {
+            logger.debug("Could not update Status/ConnectionStatus: {}", e.getMessage());
+        }
         if (ConnectionTester.anyWorks(results)) {
             deviceStatus = DeviceStatus.RUNNING.displayName();
-            String problems = ConnectionTester.summary(results);
-            if (!problems.isEmpty()) {
+            // Logged when something changes, not on every recheck.
+            if (!problems.isEmpty() && !deviceStatus.equals(before)) {
                 logger.warn("Camera {} is running, but: {}", context.getName(), problems);
             }
         } else {
-            deviceStatus = DeviceStatus.ERROR.displayName() + ": " + ConnectionTester.summary(results);
-            logger.warn("Camera {} is not reachable: {} (checking again in {} s)", context.getName(),
-                ConnectionTester.summary(results), RECHECK_DELAY_S);
-            // Check again later, so a camera that was off when the gateway started comes
-            // back without anyone having to touch the device.
-            java.util.concurrent.CompletableFuture.delayedExecutor(RECHECK_DELAY_S, java.util.concurrent.TimeUnit.SECONDS,
-                CameraExtensionPoint.getProbeExecutor()).execute(() -> {
-                    if (!stopped && deviceStatus.startsWith(DeviceStatus.ERROR.displayName())) {
-                        checkConnectionAndSetStatus();
-                    }
-                });
+            deviceStatus = DeviceStatus.ERROR.displayName() + ": " + problems;
+            if (!deviceStatus.equals(before)) {
+                logger.warn("Camera {} is not reachable: {} (checking again every {} s)", context.getName(),
+                    problems, RECHECK_DELAY_S);
+            }
         }
     }
 
@@ -897,15 +942,17 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
 
     private void onShutdown() {
         logger.info("Shutting down Camera device: {}", context.getName());
-        stopped = true;
+        synchronized (streamLock) {
+            stopped = true;
 
-        // Not gated on go2RtcStreamRegistered: addStream can register the stream in
-        // go2rtc and still return false (timeout reading the reply), which would leave
-        // the producer URL, credentials included, running for a disabled camera.
-        // removeStream only logs at debug when the name is unknown.
-        if (go2RtcManager != null) {
-            go2RtcManager.removeStream(context.getName());
-            go2RtcStreamRegistered = false;
+            // Not gated on go2RtcStreamRegistered: addStream can register the stream in
+            // go2rtc and still return false (timeout reading the reply), which would leave
+            // the producer URL, credentials included, running for a disabled camera.
+            // removeStream only logs at debug when the name is unknown.
+            if (go2RtcManager != null) {
+                go2RtcManager.removeStream(context.getName());
+                go2RtcStreamRegistered = false;
+            }
         }
 
         if (poller != null) {
@@ -934,6 +981,8 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         SnapshotHandler.forgetDevice(context.getName());
 
         CameraExtensionPoint.unregisterDevice(context.getName());
+        // Also clears streams of other cameras that are gone without a shutdown of their own.
+        CameraExtensionPoint.reconcileGo2RtcStreams(go2RtcManager);
         logger.info("Camera device shutdown complete: {}", context.getName());
     }
 
@@ -1035,6 +1084,18 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         return CameraHttp.authHosts(config.connection().ipAddress(), adv.rtspUrl(), adv.snapshotUrl(), adv.mjpegUrl());
     }
 
+    /** Adds this device's stream to go2rtc unless the device has stopped (see {@link #streamLock}). */
+    private boolean registerStream(String authenticatedUrl) {
+        synchronized (streamLock) {
+            if (stopped) {
+                logger.info("Not adding go2rtc stream for {}: the device has stopped", context.getName());
+                return false;
+            }
+            go2RtcStreamRegistered = go2RtcManager.addStream(context.getName(), authenticatedUrl);
+            return go2RtcStreamRegistered;
+        }
+    }
+
     /**
      * Attempts to register this device's RTSP stream with go2rtc if not already registered.
      */
@@ -1063,9 +1124,7 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         }
 
         String authenticatedUrl = getAuthenticatedUrl(rtspUrl);
-        go2RtcStreamRegistered = go2RtcManager.addStream(context.getName(), authenticatedUrl);
-
-        if (go2RtcStreamRegistered) {
+        if (registerStream(authenticatedUrl)) {
             logger.info("Late registration of RTSP stream with go2rtc succeeded: {}", context.getName());
         }
         return go2RtcStreamRegistered;
