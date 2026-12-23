@@ -8,7 +8,7 @@ How the module is tested and which user actions have a test. Build and install s
 ### Unit tests (no gateway)
 
 ```bash
-./gradlew build                     # compiles, then runs JUnit and Vitest (a failure fails the build)
+./gradlew build                     # compiles, then runs JUnit and Vitest (a failure, or no npm, fails the build)
 ./gradlew test                      # JUnit only: gateway and common (JUnit 5 + Mockito + AssertJ)
 ./gradlew :web-ui:frontendTest      # Vitest only (the same as npm --prefix web-ui test)
 ./gradlew checkstyleMain checkstyleTest spotbugsMain
@@ -30,11 +30,17 @@ needs to be running beforehand. Outside Docker it writes only temporary director
 removes (and, with `KEEP_RIG=1`, the kept rig's details in the system temp directory). Containers that write to the host run as the calling user, so a normal
 (non-root) user in the `docker` group can run it and is left owning every file.
 
-**Release run.** `CAMDRV_MODL=/absolute/path/to/CameraDriver-<version>.modl node tests/run.js`
-installs that file instead of the unsigned build. When it is signed, the gateway is started
-without `-Dignition.allowunsignedmodules=true` and the commissioning step trusts the signer's
-certificate. This is how a release is checked: the signed .modl, the whole suite. (The signed
-path has not been run in the development sandbox, which has no signing key.)
+**Release run.** Build and sign the release as usual, then, as a normal user in the `docker`
+group: `CAMDRV_MODL=/absolute/path/to/CameraDriver-<version>.modl node tests/run.js`, twice.
+The file must be signed (the run stops at once if it is not). The gateway is started without
+`-Dignition.allowunsignedmodules=true`; the module is accepted the way the gateway records an
+acceptance (the file in `data/var/ignition/modl/`, its `data/modules.json` entry carrying the
+SHA-1 fingerprint of the signer's certificate from `certificates.p7b`); the run waits for
+`/system/gwinfo` to say `ContextStatus=RUNNING`, checks the flag is absent, and fails if the
+module's routes never answer. A module whose `module.xml` names a licence is refused (the
+harness does not record licence acceptance). Everyday runs keep the unsigned build. The signed
+route has not been run in the development sandbox, which has no signing key; the fingerprint
+reading is checked against PEM and DER certificates and PKCS#7 chains.
 
 `tests/run.js` starts `tests/rig.js`: a Docker network with a throwaway
 `inductiveautomation/ignition:8.3.10` gateway (unsigned module, allowed with
@@ -150,7 +156,7 @@ real result. "uncovered" rows say why.
 | PTZ pad: hold Pan right (move repeats, release stops), Tilt up, Zoom in | perspective: "PTZ pad: holding Pan right ..." |
 | PTZ pad hidden for a camera without PTZ | perspective: "PTZ pad is not shown for a camera without PTZ ..." |
 | Save snapshot (with and without the overlay); `showSaveButton` false hides it | perspective: "Save snapshot: ..." |
-| Save snapshot refused or unreachable: the viewer says "Snapshot not saved: ..." | unit only (web-ui/src/perspective/components/saveSnapshot.test.ts); the live failure is not provoked |
+| Save snapshot when the camera does not answer: the viewer says "Snapshot not saved: ...", nothing downloads | perspective: "Save snapshot when the camera does not answer ..." (camera container paused); unit: saveSnapshot.test.ts |
 | Camera in error: `error` output, `onError`, Retry | perspective: "a camera in error: ..." |
 | Browser rewrites `deviceName` / `showPtzControls`: no token for the new camera or PTZ | perspective: "a camera named by the browser gets no token ..." |
 | A component that leaves the page (in-session navigation) stops asking for tokens | perspective: "a camera component that has left the page stops asking for tokens" (request pace scaled to 1/20 for the test) |

@@ -97,7 +97,12 @@ val frontendTest = tasks.register<Exec>("frontendTest") {
     }
 
     dependsOn(npmInstall)
-    onlyIf { isNpmAvailable() }
+    // No silent skip: without npm the build would pass having run none of these tests.
+    doFirst {
+        if (!isNpmAvailable()) {
+            throw GradleException("npm is not available: install Node.js to run the web-ui unit tests (part of ./gradlew build).")
+        }
+    }
 }
 
 tasks {

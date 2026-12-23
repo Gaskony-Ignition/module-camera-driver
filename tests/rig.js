@@ -6,9 +6,11 @@
 //   1. the .modl sits in user-lib/modules, owned by the ignition user;
 //   2. data/modules.json has an entry { filename, onStartup: "enabled" };
 //   3. an unsigned module also needs -Dignition.allowunsignedmodules=true (passed after `--`
-//      in the container arguments; a signed module, CAMDRV_MODL, is run without it) and, on the
-//      next start, the commissioning screen asks to trust the module's certificate and accept
-//      the licence; commission() clicks through it.
+//      in the container arguments) and, on the next start, the commissioning screen asks to
+//      trust the unsigned certificate and accept the licence; commission() clicks through it.
+//   A signed module (CAMDRV_MODL, the release run) is run without that flag and pre-accepted
+//   instead: the file in data/var/ignition/modl and its modules.json entry carrying the
+//   signer's certificate fingerprint (see withRig).
 //
 // The cameras:
 //   camdrv-rtsp  MediaMTX with ffmpeg test patterns at rtsp://<ip>:8554/cam1 and /cam2
@@ -44,8 +46,8 @@ const docker = (...a) => sh('docker', a).trim();
 const AS_CALLER = process.getuid ? ['--user', `${process.getuid()}:${process.getgid()}`, '-e', 'HOME=/tmp'] : [];
 const ipOf = (name) => docker('inspect', name, '--format', `{{(index .NetworkSettings.Networks "${NET}").IPAddress}}`);
 
-// The module under test: CAMDRV_MODL=/absolute/path/to/a.modl (the release run, usually the
-// signed .modl), otherwise the one unsigned build in build/.
+// The module under test: CAMDRV_MODL=/absolute/path/to/a.modl (the release run; it must be
+// signed), otherwise the one unsigned build in build/.
 function findModl() {
   if (process.env.CAMDRV_MODL) {
     const f = process.env.CAMDRV_MODL;
@@ -63,6 +65,31 @@ function findModl() {
 function isSigned(modl) {
   const buf = fs.readFileSync(modl);
   return buf.includes('signatures.properties') && buf.includes('certificates.p7b');
+}
+
+// The SHA-1 fingerprint (lowercase hex) of the signer's certificate: the first certificate in
+// the .modl's certificates.p7b, which may be PEM (PKCS#7 or X.509), a DER PKCS#7 chain or a bare
+// DER X.509. Read
+// with openssl in a container (the harness needs only Docker and Node). Also refuses a module
+// that names a licence, whose acceptance hash this harness does not write.
+function certFingerprint(modl) {
+  const script = [
+    'set -e', 'cd /tmp', 'unzip -o -q /m/x.modl certificates.p7b module.xml',
+    'if grep -qi "<license" module.xml; then echo LICENSE; exit 0; fi',
+    '{ openssl pkcs7 -print_certs -in certificates.p7b 2>/dev/null || openssl pkcs7 -inform DER -print_certs -in certificates.p7b 2>/dev/null'
+      + ' || openssl x509 -inform DER -in certificates.p7b 2>/dev/null || openssl x509 -in certificates.p7b; } | openssl x509 -noout -fingerprint -sha1',
+  ].join('\n');
+  const out = docker('run', '--rm', ...AS_CALLER, '-v', `${modl}:/m/x.modl:ro`, '--entrypoint', 'sh', OPENSSL_IMAGE, '-c', script);
+  if (out.includes('LICENSE')) throw new Error('module.xml names a licence: the signed route does not record licence acceptance (licenseAgreementHash)');
+  const m = /Fingerprint=([0-9A-F:]+)/i.exec(out);
+  if (!m) throw new Error(`no certificate fingerprint read from certificates.p7b: ${out}`);
+  return m[1].replace(/:/g, '').toLowerCase();
+}
+
+// StatusPing says RUNNING while a module waiting for acceptance still parks the gateway;
+// /system/gwinfo's ContextStatus does not.
+async function contextStatus(url) {
+  try { return /ContextStatus=(\w+)/.exec(await (await fetch(`${url}/system/gwinfo`)).text())?.[1]; } catch (_) { return undefined; }
 }
 
 async function status(url) {
@@ -83,9 +110,8 @@ async function commission(url) {
   try {
     const p = await b.newPage();
     await p.goto(`${url}/welcome`, { waitUntil: 'networkidle' });
-    // The trust step names the certificate (unsigned, or the signer's); trust whichever it shows.
     await p.getByText('Trust', { exact: true }).click();
-    await p.getByRole('button', { name: /^Trust/ }).click();
+    await p.getByRole('button', { name: 'Trust Unsigned Module' }).click();
     // This module ships no licence file, so there is normally no licence to accept; handle one
     // if a future build adds it rather than hanging on a step that is not there.
     const review = p.getByText('Review', { exact: true });
@@ -160,6 +186,9 @@ async function withRig(fn) {
   const cam = { user: 'camuser', pass: cameraPassword() };
   const modl = findModl();
   const signed = isSigned(modl);
+  // CAMDRV_MODL is the release run: an unsigned file there means signing failed, and running it
+  // with unsigned modules allowed would pass a release that no gateway will load as shipped.
+  if (process.env.CAMDRV_MODL && !signed) throw new Error(`CAMDRV_MODL is not signed (no signatures.properties / certificates.p7b): ${modl}`);
   console.log(`module under test: ${modl} (${signed ? 'signed' : 'unsigned'})`);
   removeAll();
   docker('network', 'create', NET);
@@ -171,27 +200,45 @@ async function withRig(fn) {
       IMAGE, '-n', 'camdrv', '-m', '2048', ...(signed ? [] : ['--', '-Dignition.allowunsignedmodules=true']));
     await until(url, (s) => s.state === 'RUNNING', 'RUNNING after first start');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'camdrv-e2e-'));
-    docker('cp', modl, `${GW_NAME}:${HOME}/user-lib/modules/CameraDriver.modl`);
     docker('cp', `${GW_NAME}:${HOME}/data/modules.json`, path.join(tmp, 'modules.json'));
     const mj = JSON.parse(fs.readFileSync(path.join(tmp, 'modules.json'), 'utf8'));
-    mj['com.gaskony.camera.opcua'] = { filename: `${HOME}/user-lib/modules/CameraDriver.modl`, onStartup: 'enabled' };
+    let modDir;
+    if (signed) {
+      // A signed module is accepted the way the gateway records an acceptance (measured on
+      // 8.3.10 by the module lead): the file in data/var/ignition/modl, its entry carrying the
+      // signer's certificate fingerprint. The welcome page shows no trust step for it.
+      modDir = `${HOME}/data/var/ignition/modl`;
+      const dest = `${modDir}/${path.basename(modl)}`;
+      docker('exec', '-u', '0', GW_NAME, 'mkdir', '-p', modDir);
+      docker('cp', modl, `${GW_NAME}:${dest}`);
+      mj['com.gaskony.camera.opcua'] = { filename: dest, onStartup: 'enabled', certFingerprint: certFingerprint(modl) };
+    } else {
+      modDir = `${HOME}/user-lib/modules`;
+      docker('cp', modl, `${GW_NAME}:${modDir}/CameraDriver.modl`);
+      mj['com.gaskony.camera.opcua'] = { filename: `${modDir}/CameraDriver.modl`, onStartup: 'enabled' };
+    }
     fs.writeFileSync(path.join(tmp, 'modules.json'), JSON.stringify(mj, null, 2));
     docker('cp', path.join(tmp, 'modules.json'), `${GW_NAME}:${HOME}/data/modules.json`);
     // The Perspective test project (tests/fixture.js), built fresh for every rig.
     const fixture = require('./fixture').build(tmp);
     docker('cp', fixture, `${GW_NAME}:${HOME}/data/projects/CameraTest`);
-    docker('exec', '-u', '0', GW_NAME, 'chown', '-R', 'ignition:ignition', `${HOME}/user-lib/modules`, `${HOME}/data/modules.json`, `${HOME}/data/projects`);
+    docker('exec', '-u', '0', GW_NAME, 'chown', '-R', 'ignition:ignition', modDir, `${HOME}/data/modules.json`, `${HOME}/data/projects`);
     fs.rmSync(tmp, { recursive: true, force: true });
     docker('restart', GW_NAME);
-    // An unsigned module always stops at commissioning; a signed one may start straight away
-    // if the gateway already trusts its signer.
-    const st = await until(url, (s) => s.details === 'COMMISSIONING' || (signed && s.state === 'RUNNING' && !s.details),
-      'the commissioning screen for the module');
-    if (st.details === 'COMMISSIONING') await commission(url);
-    await until(url, (s) => s.state === 'RUNNING' && !s.details, 'RUNNING with the module');
+    if (signed) {
+      for (let i = 0; i < 150 && (await contextStatus(url)) !== 'RUNNING'; i++) await new Promise((r) => setTimeout(r, 2000));
+      const cs = await contextStatus(url);
+      if (cs !== 'RUNNING') throw new Error(`gateway never reached ContextStatus=RUNNING with the signed module (last: ${cs})`);
+      if (docker('inspect', GW_NAME, '--format', '{{json .Args}}').includes('allowunsignedmodules')) throw new Error('the signed run passed the unsigned-modules flag');
+    } else {
+      await until(url, (s) => s.details === 'COMMISSIONING', 'the commissioning screen for the unsigned module');
+      await commission(url);
+      await until(url, (s) => s.state === 'RUNNING' && !s.details, 'RUNNING with the module');
+    }
     for (let i = 0; i < 60; i++) { // the module's routes answer once it has started
       const r = await fetch(`${url}/data/camera-driver/health`).catch(() => null);
       if (r && r.status !== 404) break;
+      if (i === 59) throw new Error('the module never started: its routes still answer 404 (quarantined, faulted or not loaded)');
       await new Promise((r2) => setTimeout(r2, 2000));
     }
     return await fn({ url, adminPassword: password, cam, ...ips, gatewayIp: ipOf(GW_NAME), container: GW_NAME, network: NET, pyImage: PY_IMAGE });
@@ -200,4 +247,4 @@ async function withRig(fn) {
   }
 }
 
-module.exports = { withRig, sh, docker, REPO, GW_NAME, NET, PY_IMAGE, HOME, AS_CALLER };
+module.exports = { withRig, sh, docker, REPO, GW_NAME, NET, PY_IMAGE, HOME, AS_CALLER, certFingerprint };

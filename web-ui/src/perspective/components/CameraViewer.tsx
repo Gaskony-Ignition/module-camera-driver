@@ -391,7 +391,7 @@ const styles = {
         bottom: 6,
         right: 6,
     },
-    ptzError: {
+    notice: {
         position: 'absolute' as const,
         top: 8,
         left: 8,
@@ -444,12 +444,14 @@ function CameraViewerComponent(props: CameraViewerProps) {
 
     const { status, error, activeMode, retry } = useCameraStream(deviceName, mode, snapshotInterval, videoRef, imgRef, holder);
     const hasPtz = useHasPtz(deviceName, holder, showPtzControls);
-    const [ptzError, setPtzError] = useState<string>('');
+    // A short-lived message about an action the user just took (a PTZ move or a snapshot save
+    // that failed), shown over the top of the picture where they are looking.
+    const [notice, setNotice] = useState<string>('');
     useEffect(() => {
-        if (!ptzError) return;
-        const t = window.setTimeout(() => setPtzError(''), 5000);
+        if (!notice) return;
+        const t = window.setTimeout(() => setNotice(''), 5000);
         return () => window.clearTimeout(t);
-    }, [ptzError]);
+    }, [notice]);
 
     // onError fires once per error episode (see ErrorEpisode).
     const episodeRef = useRef(new ErrorEpisode());
@@ -480,7 +482,7 @@ function CameraViewerComponent(props: CameraViewerProps) {
     const saveButton = showSaveButton && deviceName && status === 'streaming' && (
         <button
             style={styles.saveBtn}
-            onClick={() => saveSnapshot(deviceName, activeMode, imgRef, holder, setPtzError)}
+            onClick={() => saveSnapshot(deviceName, activeMode, imgRef, holder, setNotice)}
             title="Save snapshot"
             aria-label="Save snapshot"
         >
@@ -540,11 +542,11 @@ function CameraViewerComponent(props: CameraViewerProps) {
             )}
 
             {showPtzControls && deviceName && status === 'streaming' && hasPtz === true && (
-                <PtzControls deviceName={deviceName} holder={holder} onError={setPtzError} />
+                <PtzControls deviceName={deviceName} holder={holder} onError={setNotice} />
             )}
 
-            {ptzError && (
-                <div style={styles.ptzError} role="alert">{ptzError}</div>
+            {notice && (
+                <div style={styles.notice} role="alert">{notice}</div>
             )}
         </div>
     );

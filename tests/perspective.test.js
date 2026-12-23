@@ -238,6 +238,30 @@ test('Save snapshot: downloads a JPEG, with the overlay off too', async () => {
   await ctx.close();
 });
 
+test('Save snapshot that cannot reach the gateway: the viewer says so, nothing downloads', async () => {
+  // How the save fails: the browser's snapshot request is cut at the network (as when the
+  // gateway is unreachable), the one failure that leaves the stream playing. A camera that does
+  // not answer does not fail a save (the gateway takes the frame from the stream instead), and
+  // signing out stops the stream along with the save button.
+  const { page, ctx } = await open('viewer');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  // A streaming (not snapshot-polling) viewer fetches a fresh snapshot to save; a snapshot
+  // viewer saves the frame it already has, which cannot fail this way.
+  assert.notStrictEqual(await out(page, 'Transport'), 'snapshot');
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  let cut = 0;
+  await page.route(/\/data\/camera-driver\/snapshot/, (route) => { cut++; return route.abort('connectionrefused'); });
+  await page.getByRole('button', { name: 'Save snapshot' }).click({ timeout: 15000 });
+  const notice = page.locator('[data-component="cam.display.camera-viewer"] [role=alert]', { hasText: 'Snapshot not saved' });
+  await notice.waitFor({ timeout: 15000 });
+  assert.match((await notice.innerText()).trim(), /^Snapshot not saved: \S/);
+  assert.ok(cut >= 1, 'the save never asked for a snapshot');
+  await t.sleep(2000);
+  assert.strictEqual(downloads, 0, 'a file was downloaded');
+  await ctx.close();
+});
+
 test('a camera in error: props.error says why, onError fires, Retry tries again', async () => {
   const { page, ctx } = await open('bad');
   await waitOut(page, 'Status', /^error$/, 90000);
