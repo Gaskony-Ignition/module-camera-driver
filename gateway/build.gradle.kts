@@ -44,14 +44,7 @@ dependencies {
         exclude(group = "org.slf4j", module = "slf4j-api")
     }
 
-    // JSON support for API key persistence (ApiKeyStore). Shipped via modlImplementation
-    // at latest stable rather than pinned to the platform's bundled 2.8.9 copy: the only
-    // Gson usage in this module (ApiKeyStore) stays fully internal (String in/out to a
-    // file; no Gson type ever crosses an Ignition SDK API boundary), so the module
-    // classloader's own newer copy is safe to ship and load — see modules/CLAUDE.md
-    // "compileOnly dependency versions" note for the reasoning and precedent
-    // (ignition-module-git ships its own newer sqlite-jdbc/Jackson the same way).
-    modlImplementation(libs.gson)
+    // Gson is no longer shipped: its only user, the API-key store, was removed in 4.0.0.
 
     // Jakarta Servlet API (provided by Ignition 8.3)
     compileOnly(libs.jakarta.servlet)

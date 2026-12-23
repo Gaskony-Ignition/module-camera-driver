@@ -5,6 +5,7 @@ import com.gaskony.camera.gateway.auth.SessionTokenStore;
 import com.inductiveautomation.ignition.common.gson.JsonObject;
 import com.inductiveautomation.ignition.common.model.values.QualifiedValue;
 import com.inductiveautomation.perspective.common.api.PropertyType;
+import com.inductiveautomation.perspective.common.property.Origin;
 import com.inductiveautomation.perspective.gateway.api.Component;
 import com.inductiveautomation.perspective.gateway.api.ComponentModelDelegate;
 import com.inductiveautomation.perspective.gateway.api.Session;
@@ -37,18 +38,43 @@ public class CameraComponentDelegate extends ComponentModelDelegate {
     private static final String EVENT_REQUEST = "camera-auth-request";
     private static final String EVENT_TOKEN = "camera-auth-token";
 
+    /** The properties a token's scope is read from. */
+    private static final String[] SCOPE_PROPS = {"deviceName", "cameras", "showPtzControls"};
+
+    private final java.util.List<PropertyTree.Subscription> scopeWatches = new java.util.ArrayList<>();
+
+    /**
+     * Set once the browser itself writes a scope property. A browser can write any component
+     * property, so a camera it named is not one the view's designer chose: from then on this
+     * component gets no token. Values set by the view (its saved design, bindings, scripts)
+     * arrive with other origins and are honoured.
+     */
+    private volatile boolean scopeWrittenByBrowser;
+
     public CameraComponentDelegate(Component component) {
         super(component);
     }
 
     @Override
     protected void onStartup() {
+        PropertyTree props = component.getPropertyTreeOf(PropertyType.props);
+        for (String key : SCOPE_PROPS) {
+            scopeWatches.add(props.subscribe(key, java.util.Set.of(Origin.Browser), event -> {
+                scopeWrittenByBrowser = true;
+                SessionTokenStore.revokeOwner(this);
+                log.warnf("Camera token refused for %s: the browser wrote props.%s",
+                    component.getComponentAddressPath(), key);
+                issueToken();
+            }));
+        }
         // Push a token proactively so the client has one even if its request races startup.
         issueToken();
     }
 
     @Override
     protected void onShutdown() {
+        scopeWatches.forEach(PropertyTree.Subscription::unsubscribe);
+        scopeWatches.clear();
         // The component is gone (view closed, session ended): its tokens must stop working now,
         // not when they expire.
         SessionTokenStore.revokeOwner(this);
@@ -67,6 +93,11 @@ public class CameraComponentDelegate extends ComponentModelDelegate {
         try {
             Session session = component.getSession();
             JsonObject payload = new JsonObject();
+            if (scopeWrittenByBrowser) {
+                payload.addProperty("error", "This camera was changed from the browser; reload the view");
+                fireEvent(EVENT_TOKEN, payload);
+                return;
+            }
             if (!isSignedIn(session)) {
                 // A project that lets anonymous users open a view does not thereby let them
                 // read cameras: the camera routes need a signed-in user.

@@ -123,6 +123,8 @@ test('credentials go only to the camera\'s own host, not to a host the camera po
 test('one TLS setting for every client: Strict refuses the self-signed camera, Insecure accepts it', async () => {
   const https = { rtsp: false, https: true, port: 443, snapshotUrl: `https://${t.ENV.camIp}/snapshot.jpg` };
   await create('TlsCam', { ...https, tls: 'Strict' });
+  // Each choice saves and reads back as chosen (Insecure is checked after the edit below).
+  assert.match(await t.shownTls(admin.page, 'TlsCam'), /^Strict/);
   const strict = (await t.api(admin.ctx, 'GET', `${D}/device/TlsCam/test`)).json.results;
   for (const m of ['ONVIF', 'Snapshot']) {
     const r = strict.find((x) => x.method === m);

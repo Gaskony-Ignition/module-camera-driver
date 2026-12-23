@@ -40,6 +40,20 @@ class CameraConfigSslChoicesTest {
     }
 
     @Test
+    void schemaEnumDefaultAndChoiceIdsAreOneSet() {
+        JsonObject field = sslField();
+        List<String> enumValues = new ArrayList<>();
+        for (JsonElement e : field.getAsJsonArray("enum")) {
+            enumValues.add(e.getAsString());
+        }
+        assertThat(enumValues).containsExactlyInAnyOrder("STRICT", "TRUST_FIRST_USE", "INSECURE");
+        assertThat(field.get("default").getAsString()).isEqualTo("STRICT");
+        for (JsonElement c : field.getAsJsonObject("x-form").getAsJsonArray("choices")) {
+            assertThat(enumValues).contains(c.getAsJsonObject().get("id").getAsString());
+        }
+    }
+
+    @Test
     void savedTrustFirstUseProfileStillLoads() {
         // Schema validation of an already-saved value keeps accepting it.
         assertThat(sslField().getAsJsonArray("enum").toString())

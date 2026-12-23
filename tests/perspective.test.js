@@ -105,6 +105,48 @@ test('the token is for this component\'s camera only', async () => {
   await ctx.close();
 });
 
+// Writes a Camera Viewer property from the browser, as any script in the page could: through
+// the component's own client-side store (found via React's internal fiber).
+function writeFromBrowser(page, key, value) {
+  return page.evaluate(([k, v]) => {
+    const el = document.querySelector('[data-component="cam.display.camera-viewer"]');
+    if (!el) return 'no viewer';
+    let f = el[Object.keys(el).find((x) => x.startsWith('__reactFiber$'))];
+    while (f && !(f.memoizedProps && f.memoizedProps.store && f.memoizedProps.store.props && f.memoizedProps.store.props.write)) f = f.return;
+    if (!f) return 'no store';
+    f.memoizedProps.store.props.write(k, v);
+    return 'ok';
+  }, [key, value]);
+}
+
+test('a camera named by the browser gets no token: rewriting deviceName client-side is refused', async () => {
+  const { page, tokens, ctx } = await open('viewerNoPtzProp');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  let tok;
+  await t.until(async () => {
+    tok = lastToken(tokens);
+    return tok && (await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status === 200;
+  }, 20000, 'a working token');
+  assert.strictEqual(await writeFromBrowser(page, 'deviceName', CAM.noPtz), 'ok');
+  // The viewer says why, the earlier token is revoked, and nothing works for the new camera.
+  await waitOut(page, 'Error', /changed from the browser/, 30000);
+  await t.until(async () => [401, 403].includes((await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status), 15000, 'the old token revoked');
+  for (const { token } of tokens) {
+    const r = await t.anon('GET', `${D}/snapshot?device=${CAM.noPtz}`, { headers: { 'X-Camera-Token': token } });
+    assert.ok([401, 403].includes(r.status), `a token works for the camera the browser named: ${r.status}`);
+  }
+  // ...and turning PTZ on from the browser does not get a PTZ token either.
+  await t.camReset();
+  assert.strictEqual(await writeFromBrowser(page, 'showPtzControls', true), 'ok');
+  await page.waitForTimeout(3000);
+  for (const { token } of tokens) {
+    const r = await t.anon('POST', `${D}/ptz/move?device=${CAM.ptz}&pan=0.5&tilt=0&zoom=0`, { headers: { 'X-Camera-Token': token } });
+    assert.ok([401, 403].includes(r.status), `PTZ allowed: ${r.status}`);
+  }
+  assert.ok(!(await t.camLog()).log.some((e) => e.op === 'ContinuousMove'));
+  await ctx.close();
+});
+
 test('the token stops working when the Perspective session signs out', async () => {
   const { page, tokens, ctx } = await open('viewerNoPtzProp');
   await waitOut(page, 'Status', /^streaming$/, 90000);

@@ -69,7 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where the file system supports it.
 - A PTZ request skips the session CSRF check only when it carries a valid PTZ token for that
   camera, not merely any `X-Camera-Token` header.
-- Removed: API-key authentication and its store, per-IP API-key lockout.
+- Removed: API-key authentication and its store, per-IP API-key lockout, and the Gson (and
+  Error Prone annotations) jars that only the store used.
+- A Perspective component whose camera or PTZ property is written by the browser itself (not
+  by the view, a binding or a script) gets no further token, and its earlier one is revoked.
 
 ### Changed
 
@@ -105,7 +108,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - "Insecure" TLS never worked for a self-signed camera certificate without a subject
   alternative name: the HTTP client also ran Java's built-in host-name check.
-- The SSL/TLS Validation Mode select showed "Select" when editing any saved device.
+- The SSL/TLS Validation Mode select showed "Select" when editing any saved device: the
+  schema enum held display strings while profiles and choice ids used STRICT/INSECURE. All
+  three are now the constant names.
 - Passwords containing `@ : / # ?` broke the RTSP URL; user name and password are now
   percent-encoded.
 - The MJPEG stream proxy sent no camera credentials.
