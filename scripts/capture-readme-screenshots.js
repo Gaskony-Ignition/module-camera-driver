@@ -12,6 +12,22 @@ const OUT = process.argv[2] || path.join(__dirname, '..', 'docs', 'images');
 const D = '/data/camera-driver';
 const CAMS = [['DemoLoadingDock', 'cam1'], ['DemoYardCam', 'cam2'], ['DemoGateCam', 'cam1'], ['DemoProcessLine', 'cam2']];
 const HOME = '/usr/local/bin/ignition';
+
+// Records when and how a picture was captured in a PNG text chunk (just before IEND). It also
+// makes each capture a change git can see: a page that looks the same would otherwise be the
+// same bytes, and the README gate dates pictures by their last change.
+function stamp(file) {
+  const zlib = require('zlib');
+  const png = fs.readFileSync(file);
+  const at = png.length - 12; // the IEND chunk
+  const now = new Date();
+  const date = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+  const data = Buffer.from(`Comment\0Captured ${date} by scripts/capture-readme-screenshots.js on the test rig`, 'latin1');
+  const type = Buffer.from('tEXt', 'latin1');
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(Buffer.concat([type, data])) >>> 0);
+  fs.writeFileSync(file, Buffer.concat([png.subarray(0, at), len, type, data, crc, png.subarray(at)]));
+}
 (async () => {
   const admin = await t.login();
   // Only the four demo devices: remove any a test run left behind.
@@ -41,6 +57,7 @@ const HOME = '/usr/local/bin/ignition';
   await page.waitForTimeout(2000);
   await hideTrial();
   await page.screenshot({ path: path.join(OUT, 'camera-devices-list.png') });
+  stamp(path.join(OUT, 'camera-devices-list.png'));
   // 2. Live View 2x2, all four streaming
   await page.locator('nav').getByRole('button', { name: 'Live View', exact: true }).click();
   await page.getByTitle('Grid size').selectOption('2x2');
@@ -50,6 +67,7 @@ const HOME = '/usr/local/bin/ignition';
   await page.waitForTimeout(1500);
   await hideTrial();
   await page.screenshot({ path: path.join(OUT, 'gateway-live-view-grid.png') });
+  stamp(path.join(OUT, 'gateway-live-view-grid.png'));
   await page.getByRole('button', { name: 'Stop All' }).click();
   // 3. Perspective: a CameraViewer beside a 2x2 CameraGrid, in the rig's CameraTest project.
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'camdrv-shot-'));
@@ -90,6 +108,7 @@ const HOME = '/usr/local/bin/ignition';
   await ppage.waitForTimeout(1500);
   const root = ppage.locator('[data-component="ia.container.flex"]').first();
   await root.screenshot({ path: path.join(OUT, 'perspective-camera-viewer-grid.png') });
+  stamp(path.join(OUT, 'perspective-camera-viewer-grid.png'));
   fs.rmSync(tmp, { recursive: true, force: true });
   await pctx.close();
   for (const [n] of CAMS) await t.deleteDevice(admin.page, n).catch(() => {});
