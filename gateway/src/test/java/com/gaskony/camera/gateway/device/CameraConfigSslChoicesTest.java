@@ -35,8 +35,8 @@ class CameraConfigSslChoicesTest {
         for (JsonElement c : choices) {
             ids.add(c.getAsJsonObject().get("id").getAsString());
         }
-        assertThat(ids).containsExactly(
-            SslValidationMode.STRICT.toString(), SslValidationMode.INSECURE.toString());
+        // Constant names: what a saved profile holds, so the editor can show the saved choice.
+        assertThat(ids).containsExactly(SslValidationMode.STRICT.name(), SslValidationMode.INSECURE.name());
     }
 
     @Test

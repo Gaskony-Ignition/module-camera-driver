@@ -124,12 +124,11 @@ public record CameraConfig(General general, Connection connection, Streams strea
         @Label("SSL/TLS Validation Mode")
         @FormField(FormFieldType.SELECT)
         @Description("Certificate checking for every HTTPS request to this camera: ONVIF, snapshots, MJPEG and auto-detection. Strict is recommended.")
-        // ids are the enum's toString() values: that is what the schema's "enum" holds
-        // and so what the form already stores, so existing saved values are unchanged.
+        // ids are the enum constant names, which is what a saved profile holds
+        // ("sslValidationMode": "INSECURE"). With the display strings as ids (before 4.0.0)
+        // the editor matched no choice and showed "Select" for every saved device.
         @FormChoices(
-            ids = {
-                "Strict - Full certificate validation (production)",
-                "Insecure - Accept any certificate (development only)"},
+            ids = {"STRICT", "INSECURE"},
             labels = {
                 "Strict - Full certificate validation (production)",
                 "Insecure - Accept any certificate (development only)"})

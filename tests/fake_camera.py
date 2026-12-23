@@ -18,6 +18,9 @@ Test controls (not part of the camera):
   POST /_config  JSON {"snapshotHost": "1.2.3.4"} makes GetSnapshotUri point at another host
 
   fake_camera.py PORT JPEG_FILE
+
+If /tls/cert.pem and /tls/key.pem exist, the same camera also answers HTTPS on port 443 with
+that (self-signed) certificate, for the TLS validation setting's tests.
 """
 import base64, hashlib, json, os, re, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -178,4 +181,11 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    import os.path, ssl
+    if os.path.exists("/tls/cert.pem"):
+        tls = ThreadingHTTPServer(("0.0.0.0", 443), H)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain("/tls/cert.pem", "/tls/key.pem")
+        tls.socket = ctx.wrap_socket(tls.socket, server_side=True)
+        threading.Thread(target=tls.serve_forever, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

@@ -26,6 +26,7 @@ const REPO = path.resolve(__dirname, '..');
 const IMAGE = process.env.IGNITION_IMAGE || 'inductiveautomation/ignition:8.3.10';
 const PY_IMAGE = 'python:3.15.3-alpine';
 const MTX_IMAGE = 'bluenviron/mediamtx:1.23.0-ffmpeg';
+const OPENSSL_IMAGE = 'alpine/openssl:3.5.10';
 const HOME = '/usr/local/bin/ignition';
 const NET = 'camdrv-e2e';
 const GW_NAME = 'camdrv-gateway';
@@ -114,11 +115,17 @@ function startCameras(cam) {
     '-e', `MTX_PATHS_CAM2_RUNONDEMAND=${feed('smptebars')}`, '-e', 'MTX_PATHS_CAM2_RUNONDEMANDRESTART=yes',
     MTX_IMAGE);
   const rtspIp = ipOf('camdrv-rtsp');
+  // A self-signed certificate for the fake camera's HTTPS port (no CA will vouch for it).
+  docker('run', '--rm', '-v', `${jpegDir}:/out`, OPENSSL_IMAGE, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-keyout', '/out/key.pem', '-out', '/out/cert.pem', '-days', '2', '-subj', '/CN=fakecam');
   for (const [name, ptz] of [['camdrv-cam', '1'], ['camdrv-other', '0']]) {
     docker('create', '--name', name, '--network', NET, '-e', `CAM_USER=${cam.user}`, '-e', `CAM_PASS=${cam.pass}`,
       '-e', `RTSP_HOST=${rtspIp}`, '-e', `PTZ=${ptz}`, PY_IMAGE, 'python3', '-I', '/fake_camera.py', '80', '/cam.jpg');
     docker('cp', path.join(__dirname, 'fake_camera.py'), `${name}:/fake_camera.py`);
     docker('cp', path.join(jpegDir, 'cam.jpg'), `${name}:/cam.jpg`);
+    fs.mkdirSync(path.join(jpegDir, 'tls'), { recursive: true });
+    for (const f of ['cert.pem', 'key.pem']) fs.copyFileSync(path.join(jpegDir, f), path.join(jpegDir, 'tls', f));
+    docker('cp', path.join(jpegDir, 'tls'), `${name}:/tls`);
     docker('start', name);
   }
   fs.rmSync(jpegDir, { recursive: true, force: true });

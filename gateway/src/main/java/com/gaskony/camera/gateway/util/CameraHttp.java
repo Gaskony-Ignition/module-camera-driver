@@ -11,6 +11,7 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
+import org.apache.hc.client5.http.ssl.HostnameVerificationPolicy;
 import org.apache.hc.client5.http.ssl.HttpsSupport;
 import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.core5.ssl.SSLContextBuilder;
@@ -69,7 +70,11 @@ public final class CameraHttp {
         PoolingHttpClientConnectionManagerBuilder cm = PoolingHttpClientConnectionManagerBuilder.create()
             .setDefaultConnectionConfig(connectionConfig);
         if (tls == SslValidationMode.INSECURE) {
-            cm.setTlsSocketStrategy(new DefaultClientTlsStrategy(trustAll(), NoopHostnameVerifier.INSTANCE));
+            // CLIENT policy: only our (no-op) verifier runs. The two-argument constructor also
+            // ran JSSE's built-in host check, which rejects the usual camera certificate (self-
+            // signed, no subject alternative name), so Insecure did not work at all.
+            cm.setTlsSocketStrategy(new DefaultClientTlsStrategy(trustAll(), HostnameVerificationPolicy.CLIENT,
+                NoopHostnameVerifier.INSTANCE));
         } else {
             cm.setTlsSocketStrategy(new DefaultClientTlsStrategy(defaultContext(),
                 HttpsSupport.getDefaultHostnameVerifier()));

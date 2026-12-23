@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { Activity, RefreshCw, Pause, Play, ArrowDownToLine } from 'lucide-react'
 import PageHeader from './PageHeader'
 import { API_ENDPOINTS } from '../constants/api'
-import { apiFetch, apiGet } from '../utils/apiClient'
+import { gatewayWriteHeaders, resetCsrfToken, apiFetch, apiGet } from '../utils/apiClient'
 import { formatUptime } from '../utils/format'
 import { useVisibilityAwarePolling } from '../hooks/useVisibilityAwarePolling'
 import type {
@@ -37,6 +37,7 @@ function DiagnosticsView() {
 
   // -- Log state -----------------------------------------------------------
   const [moduleLogs, setModuleLogs] = useState<LogEntry[]>([])
+  const [logNote, setLogNote] = useState('')
   const [logLevel, setLogLevel] = useState<LevelFilter>('ALL')
   const [logPaused, setLogPaused] = useState(false)
   const [logAutoScroll, setLogAutoScroll] = useState(true)
@@ -71,8 +72,16 @@ function DiagnosticsView() {
         url += `&after=${lastEventIdRef.current}`
       }
 
-      const res = await apiFetch(url)
+      // The log route needs the gateway's Write permission, and the gateway asks a
+      // session caller for its CSRF token on such routes, GETs included.
+      const res = await apiFetch(url, { headers: await gatewayWriteHeaders() })
+      if (res.status === 403) {
+        resetCsrfToken()
+        setLogNote('Only a gateway administrator (Write permission) can read the module log.')
+        return
+      }
       if (!res.ok) return
+      setLogNote('')
       const data: LogsResponse = await res.json()
 
       if (data.success) {
@@ -334,6 +343,7 @@ function DiagnosticsView() {
           </div>
         </div>
 
+        {logNote && <div className="diag-logs-note" role="status">{logNote}</div>}
         <div className="diag-logs-body" ref={logBodyRef} tabIndex={0} role="log" aria-label="Gateway log entries">
           {filteredLogs.length === 0 ? (
             <div className="diag-logs-empty">No log entries found</div>

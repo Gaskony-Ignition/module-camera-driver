@@ -82,7 +82,7 @@ async function fillForm(pg, o) {
   await fillText(pg, 'username-input', o.user);
   if (o.pass) {
     await pg.getByRole('radio', { name: 'Embedded' }).check();
-    await pg.locator('input[type=password]').first().fill(o.pass);
+    await pg.locator('#password-plain-text-input').fill(o.pass);
   }
   await fillText(pg, 'timeout-input', o.timeout);
   await setCheckbox(pg, 'enable-rtsp-input', o.rtsp);
@@ -92,7 +92,7 @@ async function fillForm(pg, o) {
   await fillText(pg, 'rtsp-url-input', o.rtspUrl);
   await fillText(pg, 'snapshot-url-input', o.snapshotUrl);
   await fillText(pg, 'mjpeg-url-input', o.mjpegUrl);
-  if (o.tlsValidation) await pg.getByRole('combobox', { name: /TLS/i }).selectOption?.(o.tlsValidation).catch(() => {});
+  if (o.tls) await chooseTls(pg, o.tls);
   await setCheckbox(pg, 'use-https-input', o.https);
   await fillText(pg, 'poll-interval-input', o.poll);
 }
@@ -115,20 +115,62 @@ async function createDevice(pg, name, over = {}) {
   await pg.locator('#name-input').waitFor({ state: 'detached', timeout: 30000 });
 }
 
+// Opens a device's editor from its row's "more" menu, changes the given fields, saves.
 async function editDevice(pg, name, over) {
-  await pg.goto(GW + `/app/connections/devices/${encodeURIComponent(name)}`, { waitUntil: 'domcontentloaded' });
-  await pg.locator('#ip-address-input').waitFor({ timeout: 60000 });
+  await openDevices(pg);
+  const row = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
+  await row.waitFor({ timeout: 30000 });
+  await row.locator('button[aria-label=show-more-button]').click();
+  await pg.locator('[role=menu]').waitFor();
+  await pg.waitForTimeout(300);
+  await pg.locator('[role=menu] li[data-label=Edit] .menu-item-copy').click({ force: true });
+  await pg.locator('#ip-address-input').waitFor({ timeout: 30000 });
+  const ids = { ip: 'ip-address-input', port: 'port-input', user: 'username-input', timeout: 'timeout-input',
+    rtspUrl: 'rtsp-url-input', snapshotUrl: 'snapshot-url-input', mjpegUrl: 'mjpeg-url-input', poll: 'poll-interval-input' };
+  const boxes = { enabled: 'enabled-input', rtsp: 'enable-rtsp-input', snapshot: 'enable-snapshot-input', mjpeg: 'enable-mjpeg-input',
+    onvif: 'enable-onvif-input', https: 'use-https-input' };
   for (const [k, v] of Object.entries(over)) {
-    const ids = { ip: 'ip-address-input', port: 'port-input', user: 'username-input', timeout: 'timeout-input',
-      rtspUrl: 'rtsp-url-input', snapshotUrl: 'snapshot-url-input', mjpegUrl: 'mjpeg-url-input', poll: 'poll-interval-input' };
-    const boxes = { enabled: 'enabled-input', rtsp: 'enable-rtsp-input', snapshot: 'enable-snapshot-input', mjpeg: 'enable-mjpeg-input',
-      onvif: 'enable-onvif-input', https: 'use-https-input' };
     if (ids[k]) await fillText(pg, ids[k], v);
     else if (boxes[k]) await setCheckbox(pg, boxes[k], v);
-    else if (k === 'pass') { await pg.getByRole('radio', { name: 'Embedded' }).check(); await pg.locator('input[type=password]').first().fill(v); }
+    else if (k === 'pass') {
+      await pg.getByRole('radio', { name: 'Embedded' }).check();
+      // A saved password is locked until "Update Password?" is ticked.
+      const update = pg.locator('label[data-label="Update Password?"] input[type=checkbox]');
+      if (await update.count() && !(await update.isChecked())) await update.click();
+      await pg.locator('#password-plain-text-input').fill(v);
+    }
+    else if (k === 'tls') await chooseTls(pg, v);
   }
-  await pg.getByRole('button', { name: /^save/i }).last().click();
-  await until(async () => !(await pg.getByRole('button', { name: /^save/i }).last().isEnabled()), 30000, 'save to finish');
+  await pg.getByRole('button', { name: 'Save Changes' }).click();
+  await pg.locator('#ip-address-input').waitFor({ state: 'detached', timeout: 30000 });
+}
+
+// The SSL/TLS Validation Mode select: 'Strict' or 'Insecure'.
+async function chooseTls(pg, mode) {
+  await pg.locator('#ssl-validation-mode-input').click();
+  await pg.getByRole('option', { name: new RegExp('^' + mode) }).click();
+}
+
+// What the SSL/TLS Validation Mode select shows when a saved device's editor opens.
+async function shownTls(pg, name) {
+  await openDevices(pg);
+  const row = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
+  await row.waitFor({ timeout: 30000 });
+  await row.locator('button[aria-label=show-more-button]').click();
+  await pg.locator('[role=menu]').waitFor();
+  await pg.waitForTimeout(300);
+  await pg.locator('[role=menu] li[data-label=Edit] .menu-item-copy').click({ force: true });
+  const shown = (await pg.locator('#ssl-validation-mode-input').innerText()).trim();
+  await pg.getByRole('button', { name: 'Cancel' }).last().click();
+  return shown;
+}
+
+// The Status column of the gateway's own device list, as a person sees it.
+async function listedStatus(pg, name) {
+  await openDevices(pg);
+  const cell = pg.locator(`div.ia-data-grid-row[data-row-id="${name}"] .dg-column-status`);
+  await cell.waitFor({ timeout: 30000 });
+  return (await cell.innerText()).trim();
 }
 
 // Deletes a device through its row's "more" menu, then confirms.
@@ -138,7 +180,11 @@ async function deleteDevice(pg, name) {
   await sleep(1500); // the grid fills in after the page's own fetch
   if (!(await row.count())) return;
   await row.locator('button[aria-label=show-more-button]').click();
-  await pg.locator('[role=menu] li[data-label=Delete] .menu-item-copy').click();
+  // The grid re-renders as device statuses change, which keeps the menu "unstable" for
+  // Playwright; the menu item itself is fixed once its popover has opened.
+  await pg.locator('[role=menu]').waitFor();
+  await pg.waitForTimeout(300);
+  await pg.locator('[role=menu] li[data-label=Delete] .menu-item-copy').click({ force: true });
   await pg.locator('.MuiModal-root').getByRole('button', { name: 'Delete', exact: true }).click();
   await row.waitFor({ state: 'detached', timeout: 30000 });
 }
@@ -151,6 +197,6 @@ const camConfig = (ip, cfg) => fetch(camUrl(ip) + '/_config', { method: 'POST', 
 
 module.exports = {
   ENV, GW, VIEWPORT, sleep, until, docker, inGateway, fromLan, getBrowser, closeBrowser, login, api, anon,
-  DEFAULTS, fillForm, setCheckbox, fillText, openDevices, createDevice, editDevice, deleteDevice,
+  DEFAULTS, fillForm, setCheckbox, fillText, openDevices, createDevice, editDevice, deleteDevice, chooseTls, listedStatus, shownTls,
   camUrl, camLog, camReset, camConfig,
 };

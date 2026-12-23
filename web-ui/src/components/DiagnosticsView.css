@@ -400,3 +400,9 @@
 .app-wrapper .diag-logs-body::-webkit-scrollbar-thumb:hover {
   background: var(--border-hover);
 }
+
+.diag-logs-note {
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}

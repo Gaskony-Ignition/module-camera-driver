@@ -156,6 +156,9 @@ public final class ConnectionTester {
             if (t instanceof ConnectTimeoutException || t instanceof SocketTimeoutException) {
                 return "no answer from " + where + " in time (wrong address, or the camera is off or blocked)";
             }
+            if (t instanceof java.net.NoRouteToHostException) {
+                return "no route to " + where + " (wrong address, or the camera is off or on another network)";
+            }
             if (t instanceof HttpHostConnectException || t instanceof ConnectException) {
                 return "connection refused by " + where + " (wrong address or port)";
             }
