@@ -36,8 +36,11 @@ function viewerView(props) {
         label('Errors', 'view.custom.errors'),
         {
           meta: { name: 'Viewer' },
-          // Clear of the Perspective app bar's handle at the bottom of a 1366 x 640 page.
-          position: { basis: '360px', grow: 0, shrink: 0 },
+          // Clear of the Perspective app bar's handle at the bottom of a 1366 x 640 page, which
+          // otherwise takes the clicks meant for the viewer's save button: 4 buttons x 30 px and
+          // 6 labels x 22 px above it end at 252 px, so the viewer ends at 582 px. Recheck when
+          // adding a control above it.
+          position: { basis: '330px', grow: 0, shrink: 0 },
           props,
           // The outputs, bound back to the view so the labels above can show them.
           propConfig: {

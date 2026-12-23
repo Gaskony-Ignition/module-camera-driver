@@ -95,8 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Connection Browser.
 - Camera Viewer: Retry button; `status`, `error` and `transport` output properties;
   `onStatusChange` and `onError` component events (`onError` once per error episode, until the
-  viewer plays again); the save button works with the overlay
-  off; the PTZ pad shows only for cameras with PTZ; PTZ failures are shown. Camera Grid cells
+  viewer plays again or is pointed at another camera); the save button works with the overlay
+  off, and says so when a snapshot cannot be saved; the PTZ pad shows only for cameras with PTZ; PTZ failures are shown. Camera Grid cells
   get a Retry button.
 - Connection Browser: copy confirms (or says why it could not); camera groups can be renamed
   and deleted; Manage Groups opens with the cursor in the group name field (it used to land on
@@ -109,7 +109,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - THIRD-PARTY-LICENSES.md and the licence texts (packed into the module), with the ffmpeg GPL
   source offer.
 - A real-gateway test suite (`node tests/run.js`): a Docker gateway with the module, simulated
-  cameras (RTSP, ONVIF with PTZ, snapshot, MJPEG, HTTPS), and Playwright. See docs/TESTING.md.
+  cameras (RTSP, ONVIF with PTZ, snapshot, MJPEG, HTTPS), and Playwright. It runs as a normal
+  user in the `docker` group and leaves no files it does not own; `CAMDRV_MODL` runs it against
+  a given (signed) .modl. See docs/TESTING.md.
+- `./gradlew build` runs the Vitest unit tests; a failing one fails the build.
 
 ### Fixed
 

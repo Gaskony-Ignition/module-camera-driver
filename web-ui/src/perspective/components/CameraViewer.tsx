@@ -12,6 +12,7 @@ import { CAMERA_THEME } from '../theme';
 import { API } from '../../api/paths';
 import { CameraAuthDelegate, TokenHolder, cameraAuthHeaders, delegateOf, holderOf, useCameraToken } from '../cameraAuth';
 import { CameraStreamEngine } from '../../utils/CameraStreamEngine';
+import { ErrorEpisode } from '../errorEpisode';
 
 export const CAMERA_VIEWER_TYPE = 'cam.display.camera-viewer';
 
@@ -130,7 +131,8 @@ export function saveSnapshot(
     deviceName: string,
     activeMode: ActiveTransport,
     imgRef: React.RefObject<HTMLImageElement | null>,
-    holder: TokenHolder
+    holder: TokenHolder,
+    onFail: (message: string) => void = () => undefined
 ) {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const filename = `${deviceName}_${timestamp}.jpg`;
@@ -158,7 +160,7 @@ export function saveSnapshot(
                 // blob; give it time.
                 window.setTimeout(() => URL.revokeObjectURL(url), 10000);
             })
-            .catch(() => { /* nothing to save; the viewer's status already shows any error */ });
+            .catch((e: unknown) => onFail(`Snapshot not saved: ${e instanceof Error ? e.message : String(e)}`));
     }
 }
 
@@ -449,14 +451,8 @@ function CameraViewerComponent(props: CameraViewerProps) {
         return () => window.clearTimeout(t);
     }, [ptzError]);
 
-    // onError fires once per error episode: retries and token refreshes while the camera stays
-    // in error re-enter "error" but are the same failure. Playing again ends the episode.
-    const errorReportedRef = useRef(false);
-    // A different camera is a new episode (a failing camera switched to another failing one
-    // must report again). Declared before the outputs effect, which reads the flag.
-    useEffect(() => {
-        errorReportedRef.current = false;
-    }, [deviceName]);
+    // onError fires once per error episode (see ErrorEpisode).
+    const episodeRef = useRef(new ErrorEpisode());
 
     // Outputs for bindings and scripts: props.status / props.error, and component events.
     useEffect(() => {
@@ -472,9 +468,7 @@ function CameraViewerComponent(props: CameraViewerProps) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const events = (props as any).componentEvents;
             events?.fireComponentEvent?.('onStatusChange', { status, error, transport: activeMode ?? '' });
-            if (status === 'streaming') errorReportedRef.current = false;
-            if (status === 'error' && !errorReportedRef.current) {
-                errorReportedRef.current = true;
+            if (episodeRef.current.shouldReport(status, deviceName)) {
                 events?.fireComponentEvent?.('onError', { error });
             }
         } catch {
@@ -486,7 +480,7 @@ function CameraViewerComponent(props: CameraViewerProps) {
     const saveButton = showSaveButton && deviceName && status === 'streaming' && (
         <button
             style={styles.saveBtn}
-            onClick={() => saveSnapshot(deviceName, activeMode, imgRef, holder)}
+            onClick={() => saveSnapshot(deviceName, activeMode, imgRef, holder, setPtzError)}
             title="Save snapshot"
             aria-label="Save snapshot"
         >

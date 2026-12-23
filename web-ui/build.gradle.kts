@@ -108,6 +108,12 @@ tasks {
     clean {
         delete(file("build"))
     }
+
+    // The unit tests are part of `./gradlew build` (build runs check), so a failing Vitest test
+    // fails the build rather than waiting for someone to remember `npm test`.
+    check {
+        dependsOn(frontendTest)
+    }
 }
 
 val deepClean = tasks.register("deepClean") {

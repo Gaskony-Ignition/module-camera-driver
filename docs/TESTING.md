@@ -8,8 +8,9 @@ How the module is tested and which user actions have a test. Build and install s
 ### Unit tests (no gateway)
 
 ```bash
-./gradlew test                      # gateway and common, JUnit 5 + Mockito + AssertJ
-cd web-ui && npm test               # Vitest + Testing Library
+./gradlew build                     # compiles, then runs JUnit and Vitest (a failure fails the build)
+./gradlew test                      # JUnit only: gateway and common (JUnit 5 + Mockito + AssertJ)
+./gradlew :web-ui:frontendTest      # Vitest only (the same as npm --prefix web-ui test)
 ./gradlew checkstyleMain checkstyleTest spotbugsMain
 ```
 
@@ -19,10 +20,21 @@ They run against mocks and jsdom. They do not count as coverage in the inventory
 
 ```bash
 ./gradlew build                                  # makes build/CameraDriver-<version>.unsigned.modl
-cd tests && npm ci && npx playwright install chromium && cd ..
+(cd tests && npm ci && npx playwright install chromium)
 node tests/run.js                                # every tests/*.test.js
 node tests/run.js devices security               # just those files
 ```
+
+The suite starts its own gateway, MediaMTX and fake cameras on the local Docker daemon; nothing
+needs to be running beforehand. Outside Docker it writes only temporary directories, which it
+removes (and, with `KEEP_RIG=1`, the kept rig's details in the system temp directory). Containers that write to the host run as the calling user, so a normal
+(non-root) user in the `docker` group can run it and is left owning every file.
+
+**Release run.** `CAMDRV_MODL=/absolute/path/to/CameraDriver-<version>.modl node tests/run.js`
+installs that file instead of the unsigned build. When it is signed, the gateway is started
+without `-Dignition.allowunsignedmodules=true` and the commissioning step trusts the signer's
+certificate. This is how a release is checked: the signed .modl, the whole suite. (The signed
+path has not been run in the development sandbox, which has no signing key.)
 
 `tests/run.js` starts `tests/rig.js`: a Docker network with a throwaway
 `inductiveautomation/ignition:8.3.10` gateway (unsigned module, allowed with
@@ -53,16 +65,18 @@ The CameraTest project's identity provider is set in `tests/fixture-data/global-
 Ignition's binary project-properties resource; `GlobalPropsGen.java` beside it regenerates it
 with Ignition's own classes (compile it against the gateway SDK jars).
 
-Suites, one per file:
+Suites, each run from the repository root:
 
-| Suite | File |
-|---|---|
-| listeners | `tests/listeners.test.js` |
-| security | `tests/security.test.js` |
-| devices | `tests/devices.test.js` |
-| perspective | `tests/perspective.test.js` |
-| connection-browser | `tests/connection-browser.test.js` |
-| opc | `tests/opc.test.js` |
+| Suite | What it covers | Command |
+|---|---|---|
+| JUnit | gateway and common classes, against mocks | `./gradlew test` |
+| Vitest | web-ui components and the token/error logic, in jsdom | `./gradlew :web-ui:frontendTest` |
+| listeners | `tests/listeners.test.js`: go2rtc ports and interfaces, unauthenticated reads | `node tests/run.js listeners` |
+| security | `tests/security.test.js`: every route refused without the right credentials | `node tests/run.js security` |
+| devices | `tests/devices.test.js`: device REST routes against the simulated cameras | `node tests/run.js devices` |
+| perspective | `tests/perspective.test.js`: Camera Viewer and Grid in a real browser | `node tests/run.js perspective` |
+| connection-browser | `tests/connection-browser.test.js`: the gateway Connection Browser in a real browser | `node tests/run.js connection-browser` |
+| opc | `tests/opc.test.js`: the camera's OPC UA nodes, read and written | `node tests/run.js opc` |
 
 ## Action inventory
 
@@ -136,13 +150,14 @@ real result. "uncovered" rows say why.
 | PTZ pad: hold Pan right (move repeats, release stops), Tilt up, Zoom in | perspective: "PTZ pad: holding Pan right ..." |
 | PTZ pad hidden for a camera without PTZ | perspective: "PTZ pad is not shown for a camera without PTZ ..." |
 | Save snapshot (with and without the overlay); `showSaveButton` false hides it | perspective: "Save snapshot: ..." |
+| Save snapshot refused or unreachable: the viewer says "Snapshot not saved: ..." | unit only (web-ui/src/perspective/components/saveSnapshot.test.ts); the live failure is not provoked |
 | Camera in error: `error` output, `onError`, Retry | perspective: "a camera in error: ..." |
 | Browser rewrites `deviceName` / `showPtzControls`: no token for the new camera or PTZ | perspective: "a camera named by the browser gets no token ..." |
 | A component that leaves the page (in-session navigation) stops asking for tokens | perspective: "a camera component that has left the page stops asking for tokens" (request pace scaled to 1/20 for the test) |
 | Gateway silent past the retry cap (token replies dropped on the websocket), then back: the viewer plays again with no reload | perspective: "after a long silence from the gateway the viewer plays again by itself, no reload" (pace scaled to 1/20) |
 | Token request pace: first retry 2 s, doubling to 15 s, then every 45 s after 8 unanswered; explicit request resets; dispose stops; remount restarts | unit only (web-ui/src/perspective/cameraAuth.test.ts), which also pins the production timings |
-| `onError` fires once per error episode (not on each token refresh while in error) | perspective: "onError fires once per error episode ..." |
-| `onError` fires again when a failing viewer is switched to another failing camera | perspective: "onError fires again when the viewer moves to another failing camera" |
+| `onError` fires once per error episode (not on each token refresh while in error) | perspective: "onError fires once per error episode ..."; Vitest: errorEpisode.test.ts |
+| `onError` fires again when a failing viewer is switched to another failing camera | perspective: "onError fires again when the viewer moves to another failing camera"; Vitest: errorEpisode.test.ts |
 | A stream (WebRTC) viewer in error restarts by itself when a new token arrives | perspective: "a stream viewer in error starts again by itself ..." |
 | PTZ failure shown in the viewer | uncovered |
 | `mode`, `snapshotInterval`, `objectFit` props | `mode=snapshot`/`auto` and `snapshotInterval` are used by the cases above; `objectFit` uncovered |

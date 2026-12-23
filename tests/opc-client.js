@@ -1,6 +1,7 @@
 // OPC UA client for tests/opc.test.js. The gateway's OPC UA server listens on 127.0.0.1 only
 // and requires Basic256Sha256 with a user name, so the test runs this inside the gateway
-// container's network namespace (node:22 image, tests/ mounted at /t) with node-opcua.
+// container's network namespace (node:22 image, tests/ mounted read-only at /t, its certificate
+// store at PKI_DIR) with node-opcua.
 //
 //   E='{"user":..,"pass":..}' Q='{"read":[["Devices","[Cam]","DeviceInfo","Model"]],"write":[...]}' node opc-client.js
 // Paths are browse names from the Objects folder. Prints one JSON object:
@@ -24,7 +25,7 @@ async function nodeAt(session, names) {
 }
 
 (async () => {
-  const certificateManager = new OPCUACertificateManager({ rootFolder: path.join(__dirname, '.opc-pki'), automaticallyAcceptUnknownCertificate: true });
+  const certificateManager = new OPCUACertificateManager({ rootFolder: process.env.PKI_DIR || path.join(__dirname, '.opc-pki'), automaticallyAcceptUnknownCertificate: true });
   const client = OPCUAClient.create({
     applicationName: 'camera-driver-tests', securityMode: MessageSecurityMode.SignAndEncrypt,
     securityPolicy: SecurityPolicy.Basic256Sha256, endpointMustExist: false, clientCertificateManager: certificateManager,

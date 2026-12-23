@@ -222,7 +222,11 @@ test('Save snapshot: downloads a JPEG, with the overlay off too', async () => {
   for (const name of ['viewer', 'noOverlay']) {
     const { page, ctx } = await open(name);
     await waitOut(page, 'Status', /^streaming$/, 90000);
-    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save snapshot' }).click()]);
+    // Click first, so a button something else covers fails as such, not as a missing download.
+    const download = page.waitForEvent('download');
+    download.catch(() => {}); // awaited below; a failed click must not leave it unhandled
+    await page.getByRole('button', { name: 'Save snapshot' }).click({ timeout: 15000 });
+    const dl = await download;
     const file = await dl.path();
     const head = fs.readFileSync(file).subarray(0, 3);
     assert.deepStrictEqual([...head], [0xff, 0xd8, 0xff], `${name}: not a JPEG`);

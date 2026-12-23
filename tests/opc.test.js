@@ -6,8 +6,11 @@
 // administrator would: the first attempt is rejected, the certificate is moved to trusted.
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const t = require('./lib');
+const { AS_CALLER } = require('./rig');
 
 const D = '/data/camera-driver';
 const NODE_IMAGE = 'node:22.24.0-alpine'; // pinned 23/12/2026 from Docker Hub
@@ -17,9 +20,14 @@ const CAM = 'OpcCam';
 const URLCAM = 'OpcUrlCam';
 let admin;
 
+// The client's certificate store: a temporary directory kept for the whole suite (the server
+// trusts one certificate), written by the container as the calling user and removed at the end.
+const pkiDir = fs.mkdtempSync(path.join(os.tmpdir(), 'camdrv-opc-pki-'));
+
 function opc(query) {
-  const out = t.docker('run', '--rm', '--network', `container:${t.ENV.container}`, '-e', `E=${JSON.stringify(OPC_USER)}`,
-    '-e', `Q=${JSON.stringify(query)}`, '-v', `${__dirname}:/t`, NODE_IMAGE, 'node', '/t/opc-client.js');
+  const out = t.docker('run', '--rm', ...AS_CALLER, '--network', `container:${t.ENV.container}`, '-e', `E=${JSON.stringify(OPC_USER)}`,
+    '-e', `Q=${JSON.stringify(query)}`, '-e', 'PKI_DIR=/pki', '-v', `${pkiDir}:/pki`, '-v', `${__dirname}:/t:ro`,
+    NODE_IMAGE, 'node', '/t/opc-client.js');
   const line = out.trim().split('\n').filter((l) => l.startsWith('{')).pop();
   const r = JSON.parse(line);
   if (r.error) throw new Error(r.error);
@@ -47,6 +55,7 @@ test.before(async () => {
 test.after(async () => {
   for (const n of [CAM, URLCAM]) await t.deleteDevice(admin.page, n).catch(() => {});
   await t.closeBrowser();
+  fs.rmSync(pkiDir, { recursive: true, force: true });
 });
 
 test('OPC UA read: DeviceInfo holds what the camera reported', () => {
