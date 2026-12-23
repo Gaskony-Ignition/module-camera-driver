@@ -214,6 +214,50 @@ test('a camera that stops answering after it started shows Error with the reason
   await t.until(async () => (await status('GoneCam'))?.status === 'Running', 75000, 'Running when the camera is back');
 });
 
+test('a refused password is not retried until the device is saved (cameras lock accounts)', async () => {
+  // The camera on the other address, whose log only this device's logins reach.
+  await create('LockCam', { ip: t.ENV.otherIp, rtsp: false, pass: 'not-the-password' });
+  const s = await t.until(async () => { const x = await status('LockCam'); return /not checked again until the device is saved/.test(x?.status || '') ? x : null; }, 90000, 'the status to say it will not retry');
+  assert.match(s.status, /^Error: .*rejected the user name or password/);
+  await t.camReset(t.ENV.otherIp);
+  await t.sleep(70000); // two recheck periods
+  const refused = (await t.camLog(t.ENV.otherIp)).log.filter((e) => e.auth === false);
+  assert.strictEqual(refused.length, 0, `${refused.length} refused logins after the first check`);
+  // Saving the device (the right password) checks again.
+  await t.editDevice(admin.page, 'LockCam', { pass: t.ENV.cam.pass });
+  await t.until(async () => (await status('LockCam'))?.status === 'Running', 90000, 'Running after the password is fixed');
+});
+
+test('a dozen cameras that do not answer: a new device still starts promptly', async () => {
+  // Every running device rechecks its camera every 30 s. A camera that does not answer keeps a
+  // recheck waiting for its Connection Timeout on each method: three methods at 10 s each is
+  // 30 s per recheck, so a dozen of them would keep a shared pool of 4 threads busy all the
+  // time, and a device being added would queue behind them.
+  const dozen = Array.from({ length: 12 }, (_, i) => `QuietCam${String(i + 1).padStart(2, '0')}`);
+  t.docker('pause', 'camdrv-other');
+  try {
+    for (const n of dozen) {
+      await create(n, { ip: t.ENV.otherIp, rtsp: false, snapshot: true, snapshotUrl: `http://${t.ENV.otherIp}/snapshot.jpg`,
+        mjpeg: true, mjpegUrl: `http://${t.ENV.otherIp}/mjpeg`, timeout: 10 });
+    }
+    // All twelve past their own start-up (probing a silent camera takes a while), so only their
+    // rechecks remain.
+    await t.until(async () => {
+      for (const n of dozen) if (!/^Error/.test((await status(n))?.status || '')) return false;
+      return true;
+    }, 300000, 'all twelve in Error');
+    await t.sleep(35000); // a full recheck period under way
+    const t0 = Date.now();
+    await create('PromptCam', { rtsp: false });
+    await t.until(async () => (await status('PromptCam'))?.status === 'Running', 60000, 'PromptCam Running');
+    const ms = Date.now() - t0;
+    console.log(`PromptCam started in ${ms} ms`);
+    assert.ok(ms < 15000, `a new device took ${ms} ms to start beside a dozen silent cameras`);
+  } finally {
+    t.docker('unpause', 'camdrv-other');
+  }
+});
+
 // go2rtc.yaml as go2rtc keeps it (it writes the streams added through its API there): whether a
 // stream name appears. Only a count leaves the container; the file holds camera passwords.
 const yamlMentions = (name) => Number(t.inGateway(`grep -c -- ${JSON.stringify(name)} /usr/local/bin/ignition/data/camera-driver/go2rtc/go2rtc.yaml || true`).trim() || '0');

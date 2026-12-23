@@ -855,6 +855,9 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
 
     // ── Connection check ──
 
+    /** Added to an Error status after a refused login (see {@link #recheckLoop()}). */
+    static final String NOT_RECHECKED = "not checked again until the device is saved";
+
     /** How long a device waits before checking the camera again. */
     private static final long RECHECK_DELAY_S = 30;
 
@@ -885,6 +888,17 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
             return;
         }
         checkConnectionAndSetStatus();
+        // A refused login is not retried: many cameras lock the account (or the address) after a
+        // few, and would stay locked after the password is fixed. Saving the device starts a new
+        // instance, which checks again.
+        if (ConnectionTester.credentialsRejected(lastConnectionCheck)) {
+            if (!deviceStatus.startsWith(DeviceStatus.RUNNING.displayName())) {
+                deviceStatus = deviceStatus + "; " + NOT_RECHECKED;
+            }
+            logger.warn("Camera {} refused the user name or password: not checked again until the device is saved",
+                context.getName());
+            return;
+        }
         java.util.concurrent.CompletableFuture.delayedExecutor(RECHECK_DELAY_S, java.util.concurrent.TimeUnit.SECONDS,
             CameraExtensionPoint.getRecheckExecutor()).execute(this::recheckLoop);
     }

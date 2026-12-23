@@ -150,6 +150,8 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Connection Timeout | Device form | `tests/devices.test.js` "Connection Timeout bounds how long a check waits for a camera that does not answer" | devices |
 | Poll Interval | Device form | `tests/opc.test.js` "Poll Interval: the device polls the camera at the interval set (Status/LastUpdate)" | opc |
 | A camera that stops answering after it started: status Error with reason, Running when back | Device status | `tests/devices.test.js` "a camera that stops answering after it started shows Error with the reason, and Running when back" | devices |
+| A refused password is not retried until the device is saved; the status says so | Device status | `tests/devices.test.js` "a refused password is not retried until the device is saved (cameras lock accounts)" | devices |
+| A new device starts promptly beside a dozen cameras that do not answer (rechecks on their own threads) | Device status | `tests/devices.test.js` "a dozen cameras that do not answer: a new device still starts promptly" | devices |
 | A 3.x device saved under `com.onvif.driver.Camera` after the upgrade | Device form | `tests/devices.test.js` "a device saved by 3.x under com.onvif.driver.Camera: ..." (not break-checked: what it checks is the gateway's own behaviour, which no change to the module can break) | devices |
 | Session not signed in: no token, viewer says "Sign in to view cameras" | Perspective | `tests/perspective.test.js` "a session that has not signed in gets no camera token, ..." | perspective |
 | Camera Viewer streams; `status`, `transport` outputs; `onStatusChange` fires | Perspective | `tests/perspective.test.js` "signed in: the viewer streams, ..." | perspective |

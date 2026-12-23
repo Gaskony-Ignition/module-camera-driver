@@ -133,6 +133,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A camera that stopped answering after its device had started kept showing Running: the
   status was rechecked only while in error. It is now rechecked every 30 seconds whatever it
   shows (logged when it changes).
+- A refused user name or password is not retried: the device stops checking until it is saved
+  again, and its status ends "not checked again until the device is saved" (retrying every 30 s
+  could lock the camera account). The 30-second checks run on threads of their own, so slow
+  cameras cannot hold up a device being added or saved. docs/USAGE.md says what each check costs.
 - The OPC UA node `Status/ConnectionStatus` said "Connected" from start-up on, whatever the
   camera did afterwards; it now follows every recheck ("Connected" or "Error").
 - Deleting or disabling a camera left its stream, camera credentials in the source URL, in
