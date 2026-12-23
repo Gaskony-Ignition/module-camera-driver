@@ -80,6 +80,9 @@ function gridView(props) {
 const CAM = { ptz: 'PCam', noPtz: 'NoPtzCam', bad: 'BadCam' };
 const cases = {
   viewer: viewerView({ deviceName: CAM.ptz, mode: 'auto', showPtzControls: true }),
+  // A stream (not snapshot) viewer: it does not poll, so only a restart can recover it.
+  // WebRTC, as this headless Chromium has no H.264 for MSE.
+  viewerStream: viewerView({ deviceName: CAM.ptz, mode: 'webrtc', showPtzControls: false }),
   viewerNoPtzProp: viewerView({ deviceName: CAM.ptz, mode: 'snapshot', snapshotInterval: 1000, showPtzControls: false }),
   noPtzCamera: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showPtzControls: true }),
   noOverlay: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showOverlay: false, showSaveButton: true }),

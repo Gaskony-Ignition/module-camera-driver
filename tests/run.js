@@ -23,7 +23,9 @@ const SAVED = path.join(os.tmpdir(), 'camdrv-rig.json');
   let failed = false;
   const run = async (env) => {
     if (process.env.KEEP_RIG) fs.writeFileSync(SAVED, JSON.stringify(env), { mode: 0o600 });
-    const r = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files.map((f) => path.join(__dirname, f))], {
+    // TEST_PATTERN=<regex> runs only the matching tests (for working on one check).
+    const only = process.env.TEST_PATTERN ? ['--test-name-pattern', process.env.TEST_PATTERN] : [];
+    const r = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...only, ...files.map((f) => path.join(__dirname, f))], {
       stdio: 'inherit',
       env: { ...process.env, CAMDRV_ENV: JSON.stringify(env) },
     });

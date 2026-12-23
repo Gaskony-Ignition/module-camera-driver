@@ -23,14 +23,15 @@ const DEFAULT_TTL_MS = 120000;
 export const TOKEN_TIMINGS = { firstRetryMs: 2000, maxRetryMs: 15000, maxUnanswered: 8, steadyMs: 45000, refreshShare: 0.8 };
 
 /**
- * Test-only speed-up: the real-gateway suite sets localStorage 'camdrv.testTimingScale' (for
- * example 0.05) so its waits take seconds. It changes only how often this page asks for a
- * token; what the gateway grants, and for how long, is decided on the gateway.
+ * Test-only speed-up: the real-gateway suite sets localStorage 'camdrv.testTimingScale' to
+ * exactly 0.05 so its waits take seconds. Any other value is ignored (pace 1), so the most it
+ * can do is make this page ask for tokens 20 times as often, still under the route rate limit;
+ * what the gateway grants, and for how long, is decided on the gateway.
  */
+export const TEST_TIMING_SCALE = 0.05;
 function timingScale(): number {
     try {
-        const v = Number(window.localStorage.getItem('camdrv.testTimingScale'));
-        return v > 0 && v < 1 ? v : 1;
+        return window.localStorage.getItem('camdrv.testTimingScale') === String(TEST_TIMING_SCALE) ? TEST_TIMING_SCALE : 1;
     } catch {
         return 1;
     }

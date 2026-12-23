@@ -42,6 +42,13 @@ factory OPC UA user of the fresh gateway and trusts its own client certificate t
 administrator would; the camera password, the admin password and that user exist only inside
 the throwaway containers.
 
+Some Perspective checks run the components' token-request pace at 1/20 so they take seconds:
+the test page sets `localStorage['camdrv.testTimingScale'] = '0.05'`. The product honours that
+exact value only (anything else means normal pace), so outside the suite it can at most make a
+page ask for tokens 20 times as often, still under the route rate limit; it changes nothing the
+gateway grants. A unit test checks that other values are ignored. `TEST_PATTERN=<regex>` with
+`node tests/run.js` runs only the matching tests.
+
 The CameraTest project's identity provider is set in `tests/fixture-data/global-props.data.bin`,
 Ignition's binary project-properties resource; `GlobalPropsGen.java` beside it regenerates it
 with Ignition's own classes (compile it against the gateway SDK jars).
@@ -134,6 +141,8 @@ real result. "uncovered" rows say why.
 | A component that leaves the page (in-session navigation) stops asking for tokens | perspective: "a camera component that has left the page stops asking for tokens" (request pace scaled to 1/20 for the test) |
 | Gateway silent past the retry cap (token replies dropped on the websocket), then back: the viewer plays again with no reload | perspective: "after a long silence from the gateway the viewer plays again by itself, no reload" (pace scaled to 1/20) |
 | Token request pace: first retry 2 s, doubling to 15 s, then every 45 s after 8 unanswered; explicit request resets; dispose stops; remount restarts | unit only (web-ui/src/perspective/cameraAuth.test.ts), which also pins the production timings |
+| `onError` fires once per error episode (not on each token refresh while in error) | perspective: "onError fires once per error episode ..." |
+| A stream (WebRTC) viewer in error restarts by itself when a new token arrives | perspective: "a stream viewer in error starts again by itself ..." |
 | PTZ failure shown in the viewer | uncovered |
 | `mode`, `snapshotInterval`, `objectFit` props | `mode=snapshot`/`auto` and `snapshotInterval` are used by the cases above; `objectFit` uncovered |
 | Camera Grid: cells stream; a cell's save button | perspective: "Camera Grid: ..." |

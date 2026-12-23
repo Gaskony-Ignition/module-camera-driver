@@ -449,6 +449,10 @@ function CameraViewerComponent(props: CameraViewerProps) {
         return () => window.clearTimeout(t);
     }, [ptzError]);
 
+    // onError fires once per error episode: retries and token refreshes while the camera stays
+    // in error re-enter "error" but are the same failure. Playing again ends the episode.
+    const errorReportedRef = useRef(false);
+
     // Outputs for bindings and scripts: props.status / props.error, and component events.
     useEffect(() => {
         const store = props.store;
@@ -463,7 +467,11 @@ function CameraViewerComponent(props: CameraViewerProps) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const events = (props as any).componentEvents;
             events?.fireComponentEvent?.('onStatusChange', { status, error, transport: activeMode ?? '' });
-            if (status === 'error') events?.fireComponentEvent?.('onError', { error });
+            if (status === 'streaming') errorReportedRef.current = false;
+            if (status === 'error' && !errorReportedRef.current) {
+                errorReportedRef.current = true;
+                events?.fireComponentEvent?.('onError', { error });
+            }
         } catch {
             // Same as above.
         }

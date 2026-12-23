@@ -285,3 +285,45 @@ test('after a long silence from the gateway the viewer plays again by itself, no
   assert.deepStrictEqual(loads, [], 'the page reloaded');
   await ctx.close();
 });
+
+test('onError fires once per error episode, not again on each token refresh', async () => {
+  const { page, ctx } = await open('bad', { fast: true });
+  await waitOut(page, 'Status', /^error$/, 90000);
+  // Three token refreshes at the 1/20 pace (one per 4.8 s), each restarting the stream.
+  const events = Number(await out(page, 'Events'));
+  await page.waitForTimeout(3 * 96000 * FAST + 1000);
+  assert.ok(Number(await out(page, 'Events')) > events, 'no restart happened (the check would prove nothing)');
+  assert.strictEqual(await out(page, 'Errors'), '1');
+  await ctx.close();
+});
+
+test('a stream viewer in error starts again by itself when a new token arrives', async () => {
+  // A stream viewer (WebRTC here; this headless Chromium has no H.264 for MSE) does not poll,
+  // so once in error only a restart brings it back.
+  const gate = { drop: false, dropped: 0 };
+  const { page, ctx } = await open('viewerStream', { fast: true, gate });
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  assert.strictEqual(await out(page, 'Transport'), 'webrtc');
+  // Token replies lost: the gateway's next mint (its refresh, 4.8 s at this pace) revokes the
+  // token the page holds, and a restart now fails: the viewer is in error.
+  gate.drop = true;
+  await t.until(async () => gate.dropped >= 1, 30000, 'a token reply to be dropped');
+  // Restart the viewer so it needs the (revoked) token: change a property that restarts the
+  // stream without changing its transport (snapshotInterval; not a token-scope property), so
+  // the viewer stays WebRTC-only and cannot recover by snapshot polling.
+  await page.evaluate(() => {
+    const el = document.querySelector('[data-component="cam.display.camera-viewer"]');
+    let f = el[Object.keys(el).find((x) => x.startsWith('__reactFiber$'))];
+    while (f && !(f.memoizedProps && f.memoizedProps.store && f.memoizedProps.store.props)) f = f.return;
+    f.memoizedProps.store.props.write('snapshotInterval', 2000);
+  });
+  await waitOut(page, 'Status', /^error$/, 60000);
+  // Replies come back. Nobody presses Retry: the new token must restart the viewer.
+  gate.drop = false;
+  try {
+    await waitOut(page, 'Status', /^streaming$/, 60000);
+  } catch (e) {
+    throw new Error(`${e.message}; error shown: ${await out(page, 'Error')}`);
+  }
+  await ctx.close();
+});

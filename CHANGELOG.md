@@ -94,7 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /data/camera-driver/device/:name/test` and a **Test connection** button in the
   Connection Browser.
 - Camera Viewer: Retry button; `status`, `error` and `transport` output properties;
-  `onStatusChange` and `onError` component events; the save button works with the overlay
+  `onStatusChange` and `onError` component events (`onError` once per error episode, until the
+  viewer plays again); the save button works with the overlay
   off; the PTZ pad shows only for cameras with PTZ; PTZ failures are shown. Camera Grid cells
   get a Retry button.
 - Connection Browser: copy confirms (or says why it could not); camera groups can be renamed

@@ -32,6 +32,31 @@ describe('CameraAuthDelegate production timings', () => {
     });
 });
 
+describe('CameraAuthDelegate test pace hook', () => {
+    afterEach(() => {
+        window.localStorage.removeItem('camdrv.testTimingScale');
+        vi.useRealTimers();
+    });
+    it.each(['0.0001', '0.5', 'abc', '0'])('ignores %s: the first retry stays at 2 s', (v) => {
+        window.localStorage.setItem('camdrv.testTimingScale', v);
+        vi.useFakeTimers();
+        sent.length = 0;
+        const d = new CameraAuthDelegate({});
+        vi.advanceTimersByTime(1999);
+        expect(sent.length).toBe(1);
+        d.dispose();
+    });
+    it('honours exactly 0.05 (the suite\'s value)', () => {
+        window.localStorage.setItem('camdrv.testTimingScale', '0.05');
+        vi.useFakeTimers();
+        sent.length = 0;
+        const d = new CameraAuthDelegate({});
+        vi.advanceTimersByTime(100);
+        expect(sent.length).toBe(2);
+        d.dispose();
+    });
+});
+
 describe('CameraAuthDelegate token requests', () => {
     beforeEach(() => {
         vi.useFakeTimers();
