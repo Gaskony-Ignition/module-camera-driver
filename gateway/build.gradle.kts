@@ -121,29 +121,37 @@ val go2rtcCacheDir = binaryCacheRoot.dir("go2rtc-$go2rtcVersion")
 val ffmpegCacheDir = binaryCacheRoot.dir("ffmpeg-$ffmpegLinuxVersion-$ffmpegWindowsVersion")
 
 /** One pinned download: where from, its SHA-256, and how to turn it into the shipped file. */
-data class PinnedBinary(val shipped: String, val url: String, val sha256: String, val extract: String?)
+data class PinnedBinary(val shipped: String, val url: String, val sha256: String, val extract: String?,
+                        /** SHA-256 of the file as shipped (after extraction): the cache is checked against it. */
+                        val shippedSha256: String)
 
 val go2rtcBinaries = listOf(
     PinnedBinary("go2rtc_linux_amd64",
         "https://github.com/AlexxIT/go2rtc/releases/download/v$go2rtcVersion/go2rtc_linux_amd64",
-        "1929e3f41bbb9dae76e0180a25271f019c66e291aef316e225fd044fbb51686c", null),
+        "1929e3f41bbb9dae76e0180a25271f019c66e291aef316e225fd044fbb51686c", null,
+        "1929e3f41bbb9dae76e0180a25271f019c66e291aef316e225fd044fbb51686c"),
     PinnedBinary("go2rtc_linux_arm64",
         "https://github.com/AlexxIT/go2rtc/releases/download/v$go2rtcVersion/go2rtc_linux_arm64",
-        "876cb62cd9140e8bb21db02b4539d44aed5b565bc24996cb94f8b9e87ea035f0", null),
+        "876cb62cd9140e8bb21db02b4539d44aed5b565bc24996cb94f8b9e87ea035f0", null,
+        "876cb62cd9140e8bb21db02b4539d44aed5b565bc24996cb94f8b9e87ea035f0"),
     PinnedBinary("go2rtc_windows_amd64.exe",
         "https://github.com/AlexxIT/go2rtc/releases/download/v$go2rtcVersion/go2rtc_win64.zip",
-        "581e7d4974df534c6412bde40b60feca5ac26f38a0491b5be879e8b680626668", "go2rtc_windows_amd64.exe"),
+        "581e7d4974df534c6412bde40b60feca5ac26f38a0491b5be879e8b680626668", "go2rtc_windows_amd64.exe",
+        "f2a9ab0f10f6e2fc998e320fda15d01edf5b3c66a5f834371e683c1d9bc899ba"),
 )
 val ffmpegBinaries = listOf(
     PinnedBinary("ffmpeg_linux_amd64",
         "https://johnvansickle.com/ffmpeg/releases/ffmpeg-$ffmpegLinuxVersion-amd64-static.tar.xz",
-        "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67", "ffmpeg"),
+        "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67", "ffmpeg",
+        "e7e7fb30477f717e6f55f9180a70386c62677ef8a4d4d1a5d948f4098aa3eb99"),
     PinnedBinary("ffmpeg_linux_arm64",
         "https://johnvansickle.com/ffmpeg/releases/ffmpeg-$ffmpegLinuxVersion-arm64-static.tar.xz",
-        "f4149bb2b0784e30e99bdda85471c9b5930d3402014e934a5098b41d0f7201b1", "ffmpeg"),
+        "f4149bb2b0784e30e99bdda85471c9b5930d3402014e934a5098b41d0f7201b1", "ffmpeg",
+        "6bb182d0d75d23028db82e9e4f723ca69b853d055698486e6984ddb2c06fb8ce"),
     PinnedBinary("ffmpeg_windows_amd64.exe",
         "https://github.com/GyanD/codexffmpeg/releases/download/$ffmpegWindowsVersion/ffmpeg-$ffmpegWindowsVersion-essentials_build.zip",
-        "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd", "ffmpeg.exe"),
+        "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd", "ffmpeg.exe",
+        "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07"),
 )
 
 fun sha256Of(f: File): String {
@@ -162,7 +170,13 @@ fun sha256Of(f: File): String {
  */
 fun fetchPinned(b: PinnedBinary, outDir: File, sub: String) {
     val target = File(outDir, "$sub/${b.shipped}")
-    if (target.isFile) return
+    // A cached file is used only if it is still exactly the reviewed one; anything else in the
+    // cache (corrupted, replaced) is thrown away and fetched again.
+    if (target.isFile) {
+        if (sha256Of(target).equals(b.shippedSha256, ignoreCase = true)) return
+        logger.warn("Cached ${b.shipped} does not match its pinned SHA-256; downloading it again")
+        target.delete()
+    }
     target.parentFile.mkdirs()
     val work = File(outDir, "tmp-${b.shipped}").apply { deleteRecursively(); mkdirs() }
     try {
@@ -192,6 +206,10 @@ fun fetchPinned(b: PinnedBinary, outDir: File, sub: String) {
                     ?: throw GradleException("${b.extract} not found inside ${archive.name}")
             }
         }
+        val shippedGot = sha256Of(produced)
+        if (!shippedGot.equals(b.shippedSha256, ignoreCase = true)) {
+            throw GradleException("SHA-256 mismatch for ${b.shipped} extracted from ${b.url}\n  expected ${b.shippedSha256}\n  got      $shippedGot")
+        }
         val partial = File(target.parentFile, target.name + ".part")
         produced.copyTo(partial, overwrite = true)
         partial.setExecutable(true)
@@ -208,6 +226,8 @@ val downloadGo2Rtc = tasks.register("downloadGo2Rtc") {
     // The pins are the inputs, so changing a version or digest re-runs the task.
     inputs.property("pins", go2rtcBinaries.map { "${it.url}@${it.sha256}" })
     outputs.dir(go2rtcCacheDir)
+    // Never trust Gradle's up-to-date check for these: fetchPinned re-hashes the cache each build.
+    outputs.upToDateWhen { false }
     doLast { go2rtcBinaries.forEach { fetchPinned(it, go2rtcCacheDir.asFile, "go2rtc") } }
 }
 
@@ -216,6 +236,7 @@ val downloadFfmpeg = tasks.register("downloadFfmpeg") {
     group = "build"
     inputs.property("pins", ffmpegBinaries.map { "${it.url}@${it.sha256}" })
     outputs.dir(ffmpegCacheDir)
+    outputs.upToDateWhen { false }
     doLast { ffmpegBinaries.forEach { fetchPinned(it, ffmpegCacheDir.asFile, "ffmpeg") } }
 }
 

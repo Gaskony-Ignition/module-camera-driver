@@ -1,0 +1,187 @@
+// The Camera Viewer and Camera Grid in a real Perspective session (the CameraTest project from
+// tests/fixture.js) against the simulated cameras: the per-component token, sign-in, the
+// viewer's outputs and events, PTZ, save, retry, and the grid. Runs in the rig.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const t = require('./lib');
+const { CAM } = require('./fixture');
+
+const D = '/data/camera-driver';
+let admin;
+
+async function create(name, over) {
+  await t.deleteDevice(admin.page, name);
+  await t.createDevice(admin.page, name, over);
+}
+// A fresh browser context (its own Perspective session) on a case page.
+async function open(name, { signIn = true } = {}) {
+  const b = await t.getBrowser();
+  const ctx = await b.newContext({ viewport: t.VIEWPORT, acceptDownloads: true });
+  const page = await ctx.newPage();
+  const tokens = [];
+  page.on('request', (r) => { const v = r.headers()['x-camera-token']; if (v) tokens.push({ url: r.url(), token: v }); });
+  await page.goto(`${t.GW}/data/perspective/client/CameraTest/c/${name}`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
+  if (signIn) {
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.locator('input[name=username]').fill('admin');
+    await page.keyboard.press('Enter');
+    await page.locator('input[name=password]').fill(t.ENV.adminPassword);
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
+  }
+  return { ctx, page, tokens };
+}
+// The labels carry the view's custom values; find them by their meta name.
+async function out(page, name) {
+  return (await page.locator(`div[data-component="ia.display.label"]`).nth(LABELS.indexOf(name)).innerText()).trim();
+}
+const LABELS = ['Status', 'Error', 'Transport', 'Events', 'LastEvent', 'Errors'];
+const waitOut = (page, name, re, ms = 60000) => t.until(async () => re.test(await out(page, name)), ms, `${name} to match ${re}`);
+const lastToken = (tokens, pred = () => true) => [...tokens].reverse().find(pred)?.token;
+
+test.before(async () => {
+  admin = await t.login();
+  await create(CAM.ptz, { rtsp: true, rtspUrl: `rtsp://${t.ENV.rtspIp}:8554/cam1` });
+  await create(CAM.noPtz, { rtsp: false, ip: t.ENV.otherIp });
+  await create(CAM.bad, { rtsp: false, pass: 'wrong' });
+  for (const n of [CAM.ptz, CAM.noPtz]) {
+    await t.until(async () => (await t.api(admin.ctx, 'GET', `${D}/device/${n}/status`)).json?.status === 'Running', 90000, `${n} Running`);
+  }
+});
+test.after(async () => {
+  for (const n of Object.values(CAM)) await t.deleteDevice(admin.page, n).catch(() => {});
+  await t.closeBrowser();
+});
+
+test('a session that has not signed in gets no camera token, and the viewer says why', async () => {
+  const { page, tokens, ctx } = await open('viewer', { signIn: false });
+  await waitOut(page, 'Status', /^error$/);
+  assert.match(await out(page, 'Error'), /Sign in/);
+  assert.strictEqual(tokens.length, 0, 'a token was used before sign-in');
+  await ctx.close();
+});
+
+test('signed in: the viewer streams, and props.status / props.transport report it', async () => {
+  const { page, ctx } = await open('viewer');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  assert.match(await out(page, 'Transport'), /^(webrtc|mse|snapshot)$/);
+  assert.ok(Number(await out(page, 'Events')) >= 2, 'onStatusChange did not fire');
+  assert.strictEqual(await out(page, 'LastEvent'), 'streaming');
+  await ctx.close();
+});
+
+test('the token is for this component\'s camera only', async () => {
+  const { page, tokens, ctx } = await open('viewerNoPtzProp');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  // The component may renew its token right after it starts; use the one it is sending now.
+  let tok;
+  await t.until(async () => {
+    tok = lastToken(tokens);
+    return tok && (await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status === 200;
+  }, 20000, 'the component\'s current token to work for its own camera');
+  const other = await t.anon('GET', `${D}/snapshot?device=${CAM.noPtz}`, { headers: { 'X-Camera-Token': tok } });
+  assert.ok([401, 403].includes(other.status), `another camera answered: ${other.status}`);
+  // The path's camera counts: a token for PCam asking /device/NoPtzCam/status?device=PCam is
+  // refused (the query used to win, so it answered about NoPtzCam).
+  const sneaky = await t.anon('GET', `${D}/device/${CAM.noPtz}/status?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } });
+  assert.ok([401, 403].includes(sneaky.status), `another camera's status answered: ${sneaky.status}`);
+  const otherStatus = await t.anon('GET', `${D}/device/${CAM.noPtz}/status`, { headers: { 'X-Camera-Token': tok } });
+  assert.ok([401, 403].includes(otherStatus.status), `another camera's status: ${otherStatus.status}`);
+  for (const p of [`${D}/devices`, `${D}/logs/gateway`, `${D}/diagnostics`, `${D}/device/${CAM.ptz}/test`]) {
+    const r = await t.anon('GET', p, { headers: { 'X-Camera-Token': tok } });
+    assert.ok([401, 403].includes(r.status), `${p} answered a component token: ${r.status}`);
+  }
+  // ...and PTZ only if the component offers it (this one does not).
+  await t.camReset();
+  const move = await t.anon('POST', `${D}/ptz/move?device=${CAM.ptz}&pan=0.5&tilt=0&zoom=0`, { headers: { 'X-Camera-Token': tok } });
+  assert.ok([401, 403].includes(move.status), `PTZ allowed: ${move.status}`);
+  assert.ok(!(await t.camLog()).log.some((e) => e.op === 'ContinuousMove'));
+  // The token dies with the component. Perspective keeps a page (and its components) for its
+  // page timeout, 60 s on desktop by default, after the browser leaves it.
+  await page.goto('about:blank');
+  await t.until(async () => [401, 403].includes((await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status), 120000, 'token revoked when the component went away');
+  await ctx.close();
+});
+
+test('the token stops working when the Perspective session signs out', async () => {
+  const { page, tokens, ctx } = await open('viewerNoPtzProp');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  // First prove the token works, so the refusal afterwards means something.
+  let tok;
+  await t.until(async () => {
+    tok = lastToken(tokens);
+    return tok && (await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status === 200;
+  }, 20000, 'a working token');
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await t.until(async () => [401, 403].includes((await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status), 30000, 'token refused after sign-out');
+  await ctx.close();
+});
+
+test('PTZ pad: holding Pan right moves the camera, releasing stops it', async () => {
+  const { page, ctx } = await open('viewer');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  const right = page.getByRole('button', { name: 'Pan right' });
+  await right.waitFor({ timeout: 30000 });
+  await t.camReset();
+  await right.hover();
+  await page.mouse.down();
+  await t.until(async () => (await t.camLog()).log.some((e) => e.op === 'ContinuousMove'), 10000, 'ContinuousMove');
+  await page.waitForTimeout(2500); // held: the move repeats so the camera's 5 s timeout never ends it early
+  await page.mouse.up();
+  await t.until(async () => (await t.camLog()).log.some((e) => e.op === 'Stop'), 10000, 'Stop');
+  const log = (await t.camLog()).log;
+  assert.ok(log.filter((e) => e.op === 'ContinuousMove').length >= 2, 'the held move was not repeated');
+  assert.ok((await t.camLog()).pan > 0, 'the camera did not pan right');
+  for (const [name, check] of [['Tilt up', (s) => s.tilt > 0], ['Zoom in', (s) => s.zoom > 0]]) {
+    await t.camReset();
+    await page.getByRole('button', { name }).hover();
+    await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.up();
+    await t.until(async () => check(await t.camLog()), 10000, name);
+  }
+  await ctx.close();
+});
+
+test('PTZ pad is not shown for a camera without PTZ, even with showPtzControls on', async () => {
+  const { page, ctx } = await open('noPtzCamera');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  await page.waitForTimeout(2000);
+  assert.strictEqual(await page.getByRole('button', { name: 'Pan right' }).count(), 0);
+  await ctx.close();
+});
+
+test('Save snapshot: downloads a JPEG, with the overlay off too', async () => {
+  for (const name of ['viewer', 'noOverlay']) {
+    const { page, ctx } = await open(name);
+    await waitOut(page, 'Status', /^streaming$/, 90000);
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save snapshot' }).click()]);
+    const file = await dl.path();
+    const head = fs.readFileSync(file).subarray(0, 3);
+    assert.deepStrictEqual([...head], [0xff, 0xd8, 0xff], `${name}: not a JPEG`);
+    await ctx.close();
+  }
+  const { page, ctx } = await open('noSave');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  assert.strictEqual(await page.getByRole('button', { name: 'Save snapshot' }).count(), 0);
+  await ctx.close();
+});
+
+test('a camera in error: props.error says why, onError fires, Retry tries again', async () => {
+  const { page, ctx } = await open('bad');
+  await waitOut(page, 'Status', /^error$/, 90000);
+  assert.notStrictEqual(await out(page, 'Error'), '');
+  assert.ok(Number(await out(page, 'Errors')) >= 1, 'onError did not fire');
+  const before = Number(await out(page, 'Events'));
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await t.until(async () => Number(await out(page, 'Events')) >= before + 2, 30000, 'Retry to run (loading, then error again)');
+  await ctx.close();
+});
+
+test('Camera Grid: both cells stream, each cell saves its own snapshot', async () => {
+  const { page, ctx } = await open('grid');
+  await t.until(async () => (await page.locator('div[data-component="cam.display.camera-grid"] img[style*="block"]').count()) === 2, 90000, 'two cells streaming');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save snapshot' }).first().click()]);
+  assert.match(dl.suggestedFilename(), new RegExp(`^${CAM.ptz}_.*\\.jpg$`));
+  await ctx.close();
+});

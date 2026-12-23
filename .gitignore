@@ -86,6 +86,8 @@ hs_err_pid*
 *.jar
 !gradle-wrapper.jar
 web-ui/node_modules/
+tests/node_modules/
+tests/.opc-pki/
 
 # Windows WSL metadata (must never be committed)
 *:Zone.Identifier

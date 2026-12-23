@@ -5,6 +5,122 @@ All notable changes to the Ignition Camera Driver module will be documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - 2026-12-23
+
+**Type:** MAJOR — security hardening, removals, device status and viewer improvements
+
+### Upgrade notes (read before installing over 3.x)
+
+- **The pre-3.0.0 device type `com.onvif.driver.Camera` is gone.** A device still saved under
+  that type no longer loads after the upgrade. Before upgrading, check Connections > Devices:
+  any device whose driver is not "Camera" (or whose profile `type` in
+  `data/config/resources/core/com.inductiveautomation.opcua/device/<name>/config.json` is
+  `com.onvif.driver.Camera`) must be recreated as a **Camera** device with the same settings
+  (or, with the gateway stopped, have that `type` changed to `com.gaskony.camera.Camera`).
+  Tag paths stay the same as long as the device name does.
+- **Who may call the HTTP routes changed.** The gateway now checks every route with its own
+  Read and Write permissions (Platform > Security). PTZ and the module log need Write
+  (Administrator by default). Users who could use the Connection Browser before may need Read.
+- **Perspective views need a signed-in session.** Camera Viewer and Camera Grid get no camera
+  token in a session that has not signed in; they show "Sign in to view cameras". Use the
+  project's identity provider and Perspective security to control who sees which view.
+- **API keys are gone** (nothing could create one). Use an Ignition API token instead.
+- **MJPEG is no longer guessed.** Enter the MJPEG URL on the device; leaving it empty means
+  no MJPEG.
+- **A 3.x device with MJPEG on and no MJPEG URL loses MJPEG** (it used to be guessed): enter
+  the URL.
+- **`/logs/gateway` needs Write plus the session's `X-CSRF-Token`**, and returns only this
+  module's lines (`moduleOnly=false` is ignored).
+- **CORS no longer allows `localhost` origins**; a page served from another origin cannot read
+  the routes.
+- **`X-Forwarded-For` / `X-Real-IP` are ignored** unless the gateway is started with
+  `-Dcamera.driver.trustedProxies=<proxy addresses>`.
+- **go2rtc no longer serves RTSP on 8554** (or SRTP on 8443). Anything that read streams from
+  the gateway's port 8554 must use the module's routes instead.
+- A device with a wrong address or password now shows **Error: <reason>** instead of
+  "Running".
+
+### Security
+
+- go2rtc: every listener is set explicitly. The API listens on 127.0.0.1 with Basic
+  authentication (it had a password but no user name, which go2rtc treats as no
+  authentication), asks local callers too, and offers only the endpoints the module uses. RTSP
+  (was 0.0.0.0:8554, serving every camera with its credentials to the network) and SRTP are
+  off. WebRTC media stays on 8555.
+- Every route carries the gateway's own access check (Read, Write, API token, security zone)
+  instead of a hand-rolled one; `/auth-status` and `/mse-player.js` stay open.
+- Perspective camera tokens are issued only to a signed-in session and are bound to the
+  component (revoked when it closes), the session's sign-in, the camera(s) the component shows,
+  and PTZ only when a Camera Viewer offers it.
+- The log route is Write-only and returns only this module's log lines (`moduleOnly=false`
+  is ignored).
+- PTZ POSTs need a same-origin `Origin`, and session-cookie callers the session's CSRF token.
+- CORS no longer lets `localhost` origins read responses with credentials.
+- `X-Forwarded-For` / `X-Real-IP` are believed only from proxies in the
+  `camera.driver.trustedProxies` JVM property (a spoofed header used to reset the rate limit).
+- Camera credentials are offered only to the device's own host and the hosts of URL
+  overrides you typed, not to hosts the camera points at (`AuthScope(null, -1)` sent them to
+  any host that asked). They are removed from `/devices`, OPC tags and log lines, go2rtc's
+  own log lines included.
+- Bundled binaries are pinned by SHA-256 (download and extracted file) and the build fails if a
+  download fails or does not match (it used to warn and ship without them); the cached copies
+  are re-checked on every build.
+- `go2rtc.yaml`, which holds the go2rtc API password, is created owner-only (`rw-------`)
+  where the file system supports it.
+- A PTZ request skips the session CSRF check only when it carries a valid PTZ token for that
+  camera, not merely any `X-Camera-Token` header.
+- Removed: API-key authentication and its store, per-IP API-key lockout.
+
+### Changed
+
+- go2rtc 1.9.4 → 1.11.0. ffmpeg pinned to named versions: 7.0.2 (Linux, johnvansickle
+  static) and 9.1 (Windows, gyan.dev essentials).
+- One SSL/TLS validation setting governs every request to a camera (ONVIF, snapshots, MJPEG,
+  auto-detection); auto-detection used to accept any certificate.
+- The device form's "Port" is now "ONVIF Port"; "MJPEG URL Override" is "MJPEG URL".
+- ContinuousMove carries a 5 s timeout; the PTZ pads repeat the move every 2 s while a button
+  is held, so a lost Stop cannot leave a camera turning.
+- Connection Browser: the Diagnostics log panel sends the CSRF token and says when the user
+  lacks the permission; the "Create device connections" hint points at Connections > Devices.
+
+### Added
+
+- Real device status: Running only when a switched-on method answers, otherwise
+  `Error: <reason>` ("the camera rejected the user name or password", "no answer from ...",
+  "TLS failed ..."), rechecked every 30 seconds.
+- `GET /data/camera-driver/device/:name/test` and a **Test connection** button in the
+  Connection Browser.
+- Camera Viewer: Retry button; `status`, `error` and `transport` output properties;
+  `onStatusChange` and `onError` component events; the save button works with the overlay
+  off; the PTZ pad shows only for cameras with PTZ; PTZ failures are shown. Camera Grid cells
+  get a Retry button.
+- Connection Browser: copy confirms (or says why it could not); camera groups can be renamed
+  and deleted.
+- THIRD-PARTY-LICENSES.md and the licence texts (packed into the module), with the ffmpeg GPL
+  source offer.
+- A real-gateway test suite (`node tests/run.js`): a Docker gateway with the module, simulated
+  cameras (RTSP, ONVIF with PTZ, snapshot, MJPEG, HTTPS), and Playwright. See docs/TESTING.md.
+
+### Fixed
+
+- "Insecure" TLS never worked for a self-signed camera certificate without a subject
+  alternative name: the HTTP client also ran Java's built-in host-name check.
+- The SSL/TLS Validation Mode select showed "Select" when editing any saved device.
+- Passwords containing `@ : / # ?` broke the RTSP URL; user name and password are now
+  percent-encoded.
+- The MJPEG stream proxy sent no camera credentials.
+- Saving a snapshot from a live (WebRTC/MSE) viewer could be cancelled by the browser.
+- The Connection Browser's never-populated Address field is removed.
+
+### Documentation
+
+- SECURITY.md rewritten (4.0.0 security notes are above): threat model, ports and listeners, who may call what, hardening guide
+  (VLAN, TLS, roles, reverse proxy), known limitations. It no longer describes Basic Auth,
+  `?apiKey=`, per-user lockout or a localhost-only go2rtc, none of which existed.
+- docs/USAGE.md: real access rules per route, the test route, CSRF, trusted proxies.
+- README: ports, upgrade pointer; removed the "Production Ready" status and the test count;
+  repository links fixed. The GDPR/HIPAA/PCI claims (in the old SECURITY.md) are gone.
+
 ## [3.3.4] - 2026-12-11
 
 **Type:** PATCH — SSL option removal, go2rtc cleanup fix, tests and docs

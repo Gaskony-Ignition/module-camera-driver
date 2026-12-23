@@ -61,7 +61,8 @@ class PtzHandlerTest {
         when(requestContext.getRequest()).thenReturn(httpRequest);
         when(httpRequest.getRemoteAddr()).thenReturn("10.9.8.7");
         // A Perspective component's token satisfies the CSRF check (see csrf tests below).
-        when(httpRequest.getHeader("X-Camera-Token")).thenReturn("component-token");
+        String token = com.gaskony.camera.gateway.auth.SessionTokenStore.mint(this, java.util.Set.of(DEVICE_NAME), true, () -> true);
+        when(httpRequest.getHeader("X-Camera-Token")).thenReturn(token);
         when(httpRequest.getScheme()).thenReturn("http");
         when(httpRequest.getServerName()).thenReturn("gw.example");
         when(httpRequest.getServerPort()).thenReturn(8088);

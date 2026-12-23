@@ -48,9 +48,8 @@ supports multiple connection methods, enabled per device:
 4. **ONVIF** — SOAP-based discovery, media profiles, PTZ, and auto-detection
    of stream/snapshot URLs
 
-A hidden legacy alias type (`LegacyCameraExtensionPoint`, type id
-`com.onvif.driver.Camera`) exists only so pre-v3.0.0 device profiles still
-load and remain editable. It is not a separate device type for new use.
+The pre-v3.0.0 alias type `com.onvif.driver.Camera` was removed in 4.0.0
+(upgrade note in CHANGELOG.md).
 
 Module layout and the full component/sequence diagrams live in
 `docs/ARCHITECTURE.md` — keep that doc current when you change a flow rather
@@ -59,7 +58,7 @@ than duplicating it here.
 ### Key components
 
 - **CameraModuleHook** — the only entry point. Registers the device type (plus
-  the hidden legacy alias), initialises the go2rtc/ffmpeg streaming manager,
+  nothing else), initialises the go2rtc/ffmpeg streaming manager,
   registers i18n resource bundles, mounts HTTP routes and Gateway Config
   navigation.
 - **CameraDevice / CameraConfig / AddressSpaceBuilder** — device lifecycle,
@@ -79,13 +78,13 @@ than duplicating it here.
 
 ## Security Architecture
 
-- **Authentication**: Gateway session, Basic Auth (5 failures → 15 min
-  lockout), SHA-256 API keys, and a Perspective session-token handshake
-  (`SessionTokenStore`) for browser-side components that carry no Gateway
-  cookie.
+- **Authentication**: every route carries a `CameraAccess` strategy: the
+  gateway's own Read/Write permission (session, Ignition API token, security
+  zone) plus a camera-scoped Perspective token (`SessionTokenStore`) on the
+  camera routes. No module API keys, no Basic Auth.
 - **Per-IP rate limiting**: deliberately high (600 req/min) to support
-  Perspective polling many cameras; proxy-aware (`X-Forwarded-For`,
-  `X-Real-IP`).
+  Perspective polling many cameras; `X-Forwarded-For` / `X-Real-IP` believed
+  only from proxies listed in the `camera.driver.trustedProxies` JVM property.
 - **XML**: XXE protection and injection-safe escaping on all SOAP parsing —
   use `XmlUtil`, never parse ONVIF XML ad hoc.
 
@@ -130,5 +129,4 @@ implement the ONVIF protocol keep the `ONVIF` prefix — `ONVIFClient`,
 `ONVIFAuth`, `ONVIFService`, `ONVIFPoller`, plus the data models
 `DeviceInformation`, `MediaProfile`, `PTZStatus` — because they describe the
 protocol, not the package vendor. The module ID is `com.gaskony.camera.opcua`.
-Pre-3.0.0 device profiles load via the hidden legacy alias type
-`com.onvif.driver.Camera`.
+Pre-3.0.0 device profiles (`com.onvif.driver.Camera`) no longer load since 4.0.0.

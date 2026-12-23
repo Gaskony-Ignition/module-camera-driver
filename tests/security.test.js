@@ -143,3 +143,9 @@ test('/devices and the device status never carry credentials', async () => {
     assert.doesNotMatch(r.text, /:\/\/[^/"]*@/, `userinfo in a URL in ${p}`);
   }
 });
+
+test('a device parameter that matches the path is accepted for a session caller', async () => {
+  // (The camera-token side of this rule is in perspective.test.js, which has real tokens.)
+  const s = await t.api(admin.ctx, 'GET', `${D}/device/${DEV}/status?device=${DEV}`);
+  assert.strictEqual(s.status, 200);
+});

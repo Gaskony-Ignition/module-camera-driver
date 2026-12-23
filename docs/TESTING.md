@@ -1,146 +1,170 @@
 # Camera Driver Module - Testing
 
-How the module is tested and which actions have a test. Build and install steps are in
+How the module is tested and which user actions have a test. Build and install steps are in
 [README.md](../README.md); the HTTP routes are in [USAGE.md](USAGE.md).
 
 ## Running the tests
 
-Unit tests only. They run against mocks and jsdom, not a gateway, a browser or a camera.
+### Unit tests (no gateway)
 
 ```bash
 ./gradlew test                      # gateway and common, JUnit 5 + Mockito + AssertJ
 cd web-ui && npm test               # Vitest + Testing Library
-./gradlew checkstyleMain checkstyleTest
+./gradlew checkstyleMain checkstyleTest spotbugsMain
 ```
 
-Reports: `gateway/build/reports/tests/test/index.html`. The test count is whatever
-`./gradlew test` and `npm test` print; it is not recorded here so it cannot go stale.
+They run against mocks and jsdom. They do not count as coverage in the inventory below.
 
-## Testing against a gateway by hand
+### Real-gateway suite (Docker and Node only)
 
-`scripts/demo-cameras.sh` starts synthetic RTSP/MJPEG/snapshot cameras so the module can be
-exercised without hardware. Build with `./gradlew clean build`, install the `.modl` from
-`build/` under Config > System > Modules, then add a Camera device under
-Config > OPC UA > Device Connections. Check the module log with the `com.gaskony.camera`
-logger at DEBUG when something does not connect. Nothing in this section is automated.
+```bash
+./gradlew build                                  # makes build/CameraDriver-<version>.unsigned.modl
+cd tests && npm ci && npx playwright install chromium && cd ..
+node tests/run.js                                # every tests/*.test.js
+node tests/run.js devices security               # just those files
+```
+
+`tests/run.js` starts `tests/rig.js`: a Docker network with a throwaway
+`inductiveautomation/ignition:8.3.10` gateway (unsigned module, allowed with
+`-Dignition.allowunsignedmodules=true`, commissioning clicked through with Playwright), the
+CameraTest Perspective project (`tests/fixture.js`), and simulated cameras:
+
+| Container | What it is |
+|---|---|
+| `camdrv-rtsp` | MediaMTX (`bluenviron/mediamtx:1.23.0-ffmpeg`) with ffmpeg test patterns at `rtsp://<ip>:8554/cam1` and `/cam2`, requiring the camera password (which contains `@ : / #`) |
+| `camdrv-cam` | `tests/fake_camera.py` (`python:3.15.3-alpine`): ONVIF device, media and PTZ services, JPEG snapshot, MJPEG, an HTTPS port with a self-signed certificate; checks WS-UsernameToken digests and Basic credentials for real |
+| `camdrv-other` | the same fake on another address, without PTZ; records whether credentials reached it |
+
+Everything is removed when the run ends, pass or fail. `KEEP_RIG=1` leaves it up, and
+`REUSE_RIG=1` reruns the tests against a kept rig (with the module it was built with). The
+gateway and camera passwords are random per run and never printed. The OPC UA test uses the
+factory OPC UA user of the fresh gateway and trusts its own client certificate the way an
+administrator would; the camera password, the admin password and that user exist only inside
+the throwaway containers.
+
+The CameraTest project's identity provider is set in `tests/fixture-data/global-props.data.bin`,
+Ignition's binary project-properties resource; `GlobalPropsGen.java` beside it regenerates it
+with Ignition's own classes (compile it against the gateway SDK jars).
+
+Suites, one per file:
+
+| Suite | File |
+|---|---|
+| listeners | `tests/listeners.test.js` |
+| security | `tests/security.test.js` |
+| devices | `tests/devices.test.js` |
+| perspective | `tests/perspective.test.js` |
+| connection-browser | `tests/connection-browser.test.js` |
+| opc | `tests/opc.test.js` |
 
 ## Action inventory
 
-Every action a user or caller can take, enumerated from `CameraRoutes.java`,
-`web-ui/src`, `CameraConfig.java`, `CameraComponentDelegate.java`, `AddressSpaceBuilder.java`
-and `ONVIFPoller.java`. A row counts as covered only when a test does the action on the real
-surface (real gateway, real browser, real camera or the demo cameras) and checks the real
-result. Mocked and jsdom unit tests do not count, so they appear only as the `(unit: ...)`
-pointer on an uncovered row. There is no real-surface suite yet, so every row is uncovered.
+Every action a user or caller can take. A row is covered only when a test does the action on
+the real surface (the gateway in Docker, a real browser, the simulated cameras) and checks the
+real result. "uncovered" rows say why.
 
-| Action | Surface | Test | Suite |
-|---|---|---|---|
-| GET /data/camera-driver/snapshot | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/SnapshotHandlerTest.java) |  |
-| GET /data/camera-driver/stream | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/StreamHandlerTest.java) |  |
-| POST /data/camera-driver/webrtc | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/WebRtcHandlerTest.java) |  |
-| GET /data/camera-driver/devices | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DeviceApiHandlerTest.java) |  |
-| GET /data/camera-driver/device/:name/status | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DeviceApiHandlerTest.java) |  |
-| GET /data/camera-driver/connection-browser | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PageHandlerTest.java) |  |
-| GET /data/camera-driver/health | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DiagnosticsHandlerTest.java) |  |
-| GET /data/camera-driver/diagnostics | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DiagnosticsHandlerTest.java) |  |
-| GET /data/camera-driver/player | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PageHandlerTest.java) |  |
-| GET /data/camera-driver/auth-status (no authentication) | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/DiagnosticsHandlerTest.java) |  |
-| GET /data/camera-driver/logs/gateway | Gateway REST | uncovered |  |
-| GET /data/camera-driver/mse-player.js (no authentication) | Gateway REST | uncovered |  |
-| POST /data/camera-driver/ptz/move | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PtzHandlerTest.java) |  |
-| POST /data/camera-driver/ptz/stop | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PtzHandlerTest.java) |  |
-| GET /data/camera-driver/ptz/status | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/PtzHandlerTest.java) |  |
-| GET /data/camera-driver/metrics | Gateway REST | uncovered |  |
-| Request rate limit (600 per minute per IP, 429 over it) | Gateway REST | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/servlet/RateLimiterTest.java) |  |
-| Sidebar: open Dashboard, Cameras, Live View, Diagnostics | Web page | uncovered |  |
-| Sidebar: remembers the last view after a page reload | Web page | uncovered |  |
-| Sidebar: collapse and expand (button and Ctrl+B) | Web page | uncovered |  |
-| Sidebar: Open dedicated full-page view | Web page | uncovered |  |
-| Status bar: CPU, heap, go2rtc, snapshot and stream counters | Web page | uncovered |  |
-| Dashboard: Refresh Devices | Web page | uncovered |  |
-| Dashboard: View Cameras | Web page | uncovered |  |
-| Dashboard: Open Live View | Web page | uncovered |  |
-| Dashboard: device cards, per-camera metrics table and memory figures | Web page | uncovered |  |
-| Cameras: Refresh and Retry after a load error | Web page | uncovered |  |
-| Cameras: Select device | Web page | uncovered |  |
-| Cameras: View snapshot (new tab) for a profile | Web page | uncovered |  |
-| Cameras: Start live stream for a profile (inline stream) | Web page | uncovered |  |
-| Cameras: Copy stream URI | Web page | uncovered |  |
-| Inline stream: Close | Web page | uncovered |  |
-| Inline stream: Copy gateway URL and Copy direct URI | Web page | uncovered |  |
-| PTZ pad: pan left/right, tilt up/down, zoom in/out (hold to move, release to stop; mouse, touch, Enter/Space) | Web page | uncovered |  |
-| PTZ pad: Stop button | Web page | uncovered |  |
-| Live View: grid size select (1x1 to 4x4) | Web page | uncovered |  |
-| Live View: keys 1 to 4 change grid size | Web page | uncovered |  |
-| Live View: camera group select | Web page | uncovered |  |
-| Live View: Stream All | Web page | uncovered (unit: web-ui/src/components/LiveGridView.bulk.test.tsx) |  |
-| Live View: Stop All | Web page | uncovered (unit: web-ui/src/components/LiveGridView.bulk.test.tsx) |  |
-| Live View: Snapshot All | Web page | uncovered |  |
-| Live View: Manage Groups opens the group modal | Web page | uncovered |  |
-| Group modal: enter a name and Create (button and Enter key) | Web page | uncovered |  |
-| Group modal: Cancel | Web page | uncovered |  |
-| Live View cell: Select camera | Web page | uncovered (unit: web-ui/src/components/LiveGridView.bulk.test.tsx) |  |
-| Live View cell: Play or Stop stream | Web page | uncovered |  |
-| Live View cell: Snapshot | Web page | uncovered |  |
-| Live View: events panel | Web page | uncovered |  |
-| Diagnostics: Refresh | Web page | uncovered |  |
-| Diagnostics: log level filter (ALL, ERROR, WARN, INFO, DEBUG) | Web page | uncovered |  |
-| Diagnostics: Pause or resume live logs | Web page | uncovered |  |
-| Diagnostics: Auto-scroll toggle | Web page | uncovered |  |
-| Diagnostics: 5 second auto-refresh of resource and health panels | Web page | uncovered |  |
-| Connection Browser page (/connection-browser): loads the app, shows the sign-in prompt when unauthenticated | Web page | uncovered |  |
-| Stand-alone player page (/player): starts playback, Retry after an error | Web page | uncovered |  |
-| Device form: create a Camera device | Gateway config | uncovered |  |
-| Device form: edit a Camera device and save | Gateway config | uncovered |  |
-| Device form: Enabled on, device starts; off, device stops and its go2rtc stream is removed | Gateway config | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraDeviceTest.java) |  |
-| Device form: IP Address, Port, Username, Password, Connection Timeout | Gateway config | uncovered |  |
-| Device form: RTSP Stream toggle and RTSP URL override | Gateway config | uncovered |  |
-| Device form: MJPEG Stream toggle and MJPEG URL override | Gateway config | uncovered |  |
-| Device form: Snapshot toggle and Snapshot URL override | Gateway config | uncovered |  |
-| Device form: ONVIF / PTZ toggle (discovery, profiles, PTZ) | Gateway config | uncovered |  |
-| Device form: Use HTTPS | Gateway config | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/onvif/ONVIFClientTest.java) |  |
-| Device form: SSL/TLS Validation Mode offers Strict and Insecure only | Gateway config | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraConfigSslChoicesTest.java) |  |
-| Device form: a saved Trust First Use profile loads and validates as Strict | Gateway config | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraConfigSslChoicesTest.java) |  |
-| Device form: Poll Interval | Gateway config | uncovered |  |
-| Legacy device type (com.onvif.driver.Camera): existing profile loads and stays editable | Gateway config | uncovered |  |
-| CameraViewer prop deviceName: Name of the camera device | Perspective | uncovered |  |
-| CameraViewer prop mode: auto, webrtc, mse or snapshot transport | Perspective | uncovered (unit: web-ui/src/utils/CameraStreamEngine.test.ts) |  |
-| CameraViewer prop snapshotInterval: snapshot refresh interval (1000 to 60000 ms) | Perspective | uncovered (unit: web-ui/src/utils/CameraStreamEngine.test.ts) |  |
-| CameraViewer prop showOverlay: name and status overlay | Perspective | uncovered |  |
-| CameraViewer prop objectFit: contain, cover or fill | Perspective | uncovered |  |
-| CameraViewer prop showSaveButton: snapshot save button | Perspective | uncovered |  |
-| CameraViewer prop showPtzControls: PTZ controls | Perspective | uncovered |  |
-| CameraViewer: Save snapshot button | Perspective | uncovered |  |
-| CameraViewer: PTZ buttons (tilt, pan, zoom, stop) | Perspective | uncovered |  |
-| CameraGrid prop columns: 1 to 4 | Perspective | uncovered |  |
-| CameraGrid prop rows: 1 to 4 | Perspective | uncovered |  |
-| CameraGrid prop cameras: device names, left to right then top to bottom | Perspective | uncovered |  |
-| CameraGrid prop mode: transport for all cells | Perspective | uncovered |  |
-| CameraGrid prop snapshotInterval: snapshot refresh interval | Perspective | uncovered |  |
-| CameraGrid prop showOverlays: per-cell overlay | Perspective | uncovered |  |
-| CameraGrid prop showSaveButtons: per-cell save button | Perspective | uncovered |  |
-| CameraGrid prop gap: cell gap, 0 to 16 px | Perspective | uncovered |  |
-| CameraGrid: Save snapshot button on a cell | Perspective | uncovered |  |
-| Component delegate: camera-auth-request event returns a camera-auth-token event (token and ttlMs) | Perspective | uncovered |  |
-| Component delegate: token pushed at component startup | Perspective | uncovered |  |
-| Session token accepted by the REST routes (Perspective auth) | Perspective | uncovered |  |
-| OPC UA read: DeviceInfo (Manufacturer, Model, FirmwareVersion, SerialNumber, HardwareId) | OPC UA | uncovered |  |
-| OPC UA read: Services (Namespace, XAddr, Version per service) | OPC UA | uncovered |  |
-| OPC UA read: MediaProfiles (Token, Encoding, Width, Height, FrameRate, Bitrate, SnapshotUri, StreamUri, IgnitionSnapshotUrl, IgnitionStreamUrl) | OPC UA | uncovered |  |
-| OPC UA read: Status (ConnectionStatus, LastUpdate, IPAddress, Port, Protocol, Endpoint, PollingActive, ErrorMessage) | OPC UA | uncovered |  |
-| OPC UA read: PTZ (Pan, Tilt, Zoom, MoveStatus, LastUpdate) | OPC UA | uncovered |  |
-| OPC UA write: PTZ/SetPan, SetTilt, SetZoom move the camera | OPC UA | uncovered |  |
-| OPC UA read: StreamInfo for non-ONVIF devices (RtspUrl, SnapshotUrl, MjpegUrl, FrameRate, Ignition URLs, DeviceType) | OPC UA | uncovered |  |
-| ONVIF poller: periodic DeviceInfo/Status/PTZ update of the OPC UA nodes | Background job | uncovered |  |
-| ONVIF poller: stops and marks the device Error after repeated failures | Background job | uncovered |  |
-| go2rtc stream removed at device stop even when this instance never registered it | Background job | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraDeviceTest.java) |  |
-| Connection probe on device start (async, does not block the device) | Background job | uncovered (unit: gateway/src/test/java/com/gaskony/camera/gateway/device/CameraProbeAsyncTest.java) |  |
+### HTTP routes (`/data/camera-driver/...`)
 
-## Suites
-
-| Suite | Command |
+| Action | Test |
 |---|---|
-| gateway unit tests (not a real-surface suite) | `./gradlew test` |
-| web-ui unit tests (not a real-surface suite) | `cd web-ui && npm test` |
+| Every route refused without a session, and with a made-up camera token (15 routes) | security: "no session: ...", "made-up camera token: ..." |
+| `/auth-status` and `/mse-player.js` open, and say nothing about cameras | security: "no session: GET .../auth-status ...", ".../mse-player.js ..." |
+| `GET /auth-status` reflects the caller | security: "auth-status reflects the caller" |
+| `GET /snapshot` (session) returns a JPEG | devices: "a password with @ : / # works for RTSP" |
+| `GET /snapshot` (camera token) for its own camera; refused for another | perspective: "the token is for this component's camera only" |
+| `GET /stream` (MSE/fMP4) | perspective: "signed in: the viewer streams" (transport webrtc or mse); connection-browser: "Stream plays inline" |
+| `POST /webrtc` | perspective: "signed in: the viewer streams" when the transport reported is `webrtc`; otherwise uncovered in that run (the headless browser may fall back to MSE) |
+| `GET /devices` never carries credentials | security: "/devices and the device status never carry credentials" |
+| `GET /device/:name/status` reports Running / Error with reason | devices: "right address and password ...", "wrong password ...", "wrong address ..." |
+| `GET /device/:name/status` with a token for another camera, also via `?device=` | perspective: "the token is for this component's camera only" |
+| `GET /device/:name/test` | devices: "Test connection route: per-method results with reasons" |
+| `GET /logs/gateway`: Write only, CSRF token, module-only even with `moduleOnly=false` | security: "log route: administrator gets only this module's lines ..." |
+| `GET /logs/gateway` refused to a Read-only user | uncovered: the suite has no non-administrator gateway user yet |
+| `POST /ptz/move`, `/ptz/stop` with the session's CSRF token reach the camera (Timeout PT5S) | security: "CSRF: with the session token ..." |
+| `POST /ptz/move` without the CSRF token, or cross-origin, refused; camera not moved | security: "CSRF: a session-cookie PTZ POST without the CSRF token ..." |
+| `POST /ptz/move` with a token from a component without PTZ refused | perspective: "the token is for this component's camera only" |
+| `GET /ptz/status` | uncovered (exercised only through the OPC PTZ nodes) |
+| `GET /health`, `/diagnostics`, `/metrics` answer a session | connection-browser: "Dashboard: ..." and "Diagnostics: ..." (the views load them) |
+| `GET /connection-browser`, `GET /player` pages | uncovered as pages (refusal covered by security) |
+| CORS: no other origin, localhost included | security: "CORS: no other origin is let in with credentials" |
+| Rate limit: spoofed `X-Forwarded-For` does not dodge it | security: "X-Forwarded-For from an untrusted caller ..." |
+| `camera.driver.trustedProxies` honoured | uncovered on the gateway (unit: RateLimiterTest) |
+| Ignition API token and security-zone access | uncovered: the suite creates neither |
 
-No suite is named in the inventory above because no row is covered by a real-surface test.
+### go2rtc listeners
+
+| Action | Test |
+|---|---|
+| go2rtc sockets: API on 127.0.0.1:1984 only, 8555 for WebRTC, nothing on 8554/8443 | listeners: "go2rtc listens only on loopback ..." |
+| From the LAN: 1984, 8554, 8443 closed; RTSP DESCRIBE gets no stream | listeners: "from the LAN, ..." (two tests) |
+| On the host: go2rtc API refuses no/wrong credentials; `/api/config` does not exist | listeners: "on the gateway host, the go2rtc API refuses ..." |
+
+### Device form (Connections > Devices, the gateway's own UI)
+
+| Action | Test |
+|---|---|
+| Create a Camera device | devices (every test creates its devices through the form) |
+| Type list offers Camera only (no `com.onvif.driver.Camera`); "ONVIF Port" label | devices: "Device form: the type list offers Camera only ..." |
+| Edit a device and save (password) | devices: "editing a device to the right password brings it to Running" |
+| Edit SSL/TLS Validation Mode; the editor shows the saved choice | devices: "one TLS setting for every client ..." |
+| Delete a device | every suite's cleanup (no assertion of its own) |
+| Enabled off: device stops and its go2rtc stream is removed | uncovered (unit: CameraDeviceTest) |
+| RTSP toggle and RTSP URL Override | devices: "a password with @ : / # works for RTSP" |
+| Snapshot toggle and URL Override | devices: "one TLS setting ..." (HTTPS snapshot URL) |
+| MJPEG toggle and MJPEG URL; no guessing without a URL | devices: "Test connection route ..." (MJPEG), "MJPEG is never guessed ..." |
+| ONVIF / PTZ toggle | devices: "MJPEG is never guessed" (off), others (on) |
+| Use HTTPS + ONVIF Port 443 | devices: "one TLS setting ..." |
+| Credentials sent only to the device's own host | devices: "credentials go only to the camera's own host ..." |
+| Connection Timeout, Poll Interval | uncovered as settings (Poll Interval exercised by opc: PTZ/Pan follows) |
+| A 3.x profile saved under `com.onvif.driver.Camera` after the upgrade | uncovered: what Ignition shows for a missing device type is not tested; see the CHANGELOG upgrade note |
+
+### Perspective (CameraTest project)
+
+| Action | Test |
+|---|---|
+| Session not signed in: no token, viewer says "Sign in to view cameras" | perspective: "a session that has not signed in ..." |
+| Camera Viewer streams; `status`, `transport` outputs; `onStatusChange` fires | perspective: "signed in: the viewer streams ..." |
+| Token scoped to the component's camera, view routes only, no PTZ without `showPtzControls`, revoked with the component | perspective: "the token is for this component's camera only" |
+| Token refused after the session signs out | perspective: "the token stops working when the Perspective session signs out" |
+| PTZ pad: hold Pan right (move repeats, release stops), Tilt up, Zoom in | perspective: "PTZ pad: holding Pan right ..." |
+| PTZ pad hidden for a camera without PTZ | perspective: "PTZ pad is not shown for a camera without PTZ ..." |
+| Save snapshot (with and without the overlay); `showSaveButton` false hides it | perspective: "Save snapshot: ..." |
+| Camera in error: `error` output, `onError`, Retry | perspective: "a camera in error: ..." |
+| PTZ failure shown in the viewer | uncovered |
+| `mode`, `snapshotInterval`, `objectFit` props | `mode=snapshot`/`auto` and `snapshotInterval` are used by the cases above; `objectFit` uncovered |
+| Camera Grid: cells stream; a cell's save button | perspective: "Camera Grid: ..." |
+| Camera Grid `columns`, `rows`, `gap`, `showOverlays` | uncovered as separate checks |
+| Designer: dragging the components from the palette, property editing in the Designer | uncovered: the Designer is a Swing application this suite cannot drive |
+
+### Connection Browser (Connections > Camera Driver > Devices)
+
+| Action | Test |
+|---|---|
+| Sidebar: each view; last view remembered | connection-browser: "Sidebar: each view opens ..." |
+| Sidebar collapse/expand (button, Ctrl+B) | connection-browser: "Sidebar: collapse and expand ..." |
+| Dashboard: Refresh Devices, View Cameras, Open Live View | connection-browser: "Dashboard: ..." |
+| Cameras: status badges, Select device | connection-browser: "Cameras: device cards show status ..." |
+| Cameras: Test connection | connection-browser: "Cameras: Test connection ..." |
+| Cameras: Copy URI (confirmation, no credentials) | connection-browser: "Cameras: Copy URI ..." |
+| Cameras: Snapshot (new tab) | connection-browser: "Cameras: Snapshot opens a JPEG ..." |
+| Cameras: Stream inline, PTZ pad, Stop button, Close | connection-browser: "Cameras: Stream plays inline ..." |
+| PTZ pad absent for a camera without PTZ | connection-browser: "Cameras: a camera without PTZ ..." |
+| Inline stream: Copy gateway URL / Copy direct URI | uncovered |
+| Live View: grid size select, keys 1-4 | connection-browser: "Live View: grid size select ..." |
+| Live View: cell select, Play, Snapshot, Stream All, Stop All | connection-browser: "Live View: cell select ..." |
+| Live View: Snapshot All, events panel | uncovered |
+| Manage Groups: create (button, Enter), rename, delete, kept after reload | connection-browser: "Live View: Manage Groups ..." |
+| Diagnostics: log lines, Refresh, Pause/Resume, Auto-scroll | connection-browser: "Diagnostics: ..." |
+| Diagnostics: level filter | uncovered |
+| Dedicated Page | connection-browser: "Dedicated Page opens the stand-alone app ..." |
+
+### OPC UA
+
+| Action | Test |
+|---|---|
+| Read DeviceInfo | opc: "OPC UA read: DeviceInfo ..." |
+| Read Status, Services | opc: "OPC UA read: Status and Services" |
+| Read MediaProfiles (no credentials in URIs) | opc: "OPC UA read: MediaProfiles ..." |
+| Write PTZ SetPan/SetTilt/SetZoom moves the camera; PTZ/Pan follows | opc: "OPC UA write: PTZ ..." |
+| Read StreamInfo of a URL-only camera (credentials removed) | opc: "OPC UA read: StreamInfo ..." |
+| ONVIF poller marks the device Error after repeated failures | uncovered |

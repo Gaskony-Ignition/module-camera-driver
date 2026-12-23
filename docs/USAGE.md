@@ -1,7 +1,8 @@
 # Camera Driver Module — HTTP Endpoint Usage
 
 All routes are mounted under `/data/camera-driver/*` (not `/main/data/...` as the SDK docs suggest).
-Replace `your-gateway:8088` with your gateway address.
+Replace `your-gateway:8088` with your gateway address. Who may call each route is set out in
+[Authentication](#authentication) below and in [SECURITY.md](../SECURITY.md#who-may-call-what).
 
 ---
 
@@ -11,18 +12,19 @@ Replace `your-gateway:8088` with your gateway address.
 
 Returns a single JPEG frame from a camera.
 
-**Auth:** Required  
+**Auth:** Read, or a camera token for this camera  
 **Parameters:**
 
 - `device` (required) — device name as configured in Ignition
-- `profile` (required) — media profile token (e.g. `000`, `main_stream`)
+- `profile` (optional) — media profile token (e.g. `000`, `main_stream`); the device's first
+  profile when omitted
 
 ```
 GET /data/camera-driver/snapshot?device=FrontDoor&profile=000
 ```
 
-**Responses:** `200 image/jpeg` · `400` missing params · `401` not authenticated ·
-`404` device not found · `429` rate limited · `503` device not connected
+**Responses:** `200 image/jpeg` · `400` missing or malformed params · `401`/`403` not allowed ·
+`404` device not found · `429` rate limited · `503` device not connected (the message says why)
 
 **Coalescing:** concurrent requests for the same device+profile within 4 seconds share one
 in-flight fetch. Only the first caller hits the camera; others wait and get the same result.
@@ -38,7 +40,7 @@ MJPEG proxying, then MJPEG built from snapshot polling
 you received. Streams self-terminate after 15 minutes (clients reconnect) so
 an abandoned connection can never hold a route slot forever.
 
-**Auth:** Required  
+**Auth:** Read, or a camera token for this camera  
 **Parameters:**
 
 - `device` (required) — device name
@@ -58,7 +60,7 @@ after which media flows browser ↔ go2rtc directly over ICE (port 8555) with
 sub-second latency. Used automatically by the Perspective components and the
 Connection Browser in `auto` mode; MSE via `/stream` is the fallback.
 
-**Auth:** Required  
+**Auth:** Read, or a camera token for this camera  
 **Parameters:** `device` (required, query string)  
 **Body:** the raw SDP offer, `Content-Type: application/sdp`
 
@@ -79,9 +81,10 @@ unreachable.
 
 ### GET /devices
 
-Lists all configured camera devices with their current status.
+Lists the enabled camera devices with their status and media profiles. URLs in the answer never
+carry a user name or password.
 
-**Auth:** Required
+**Auth:** Read
 
 ```
 GET /data/camera-driver/devices
@@ -91,9 +94,11 @@ GET /data/camera-driver/devices
 
 ### GET /device/:name/status
 
-Returns the current status of a single device.
+Returns the current status of a single device. `status` is `Running` when at least one switched-on
+connection method answers, or `Error: <reason>` (for example "ONVIF: the camera rejected the user
+name or password (ONVIF)"); `connectionCheck` lists the last check of each method.
 
-**Auth:** Required
+**Auth:** Read, or a camera token for this camera
 
 ```
 GET /data/camera-driver/device/FrontDoor/status
@@ -101,15 +106,31 @@ GET /data/camera-driver/device/FrontDoor/status
 
 ---
 
-### GET /ptz/status
+### GET /device/:name/test
 
-Returns the current PTZ position for a camera.
+Tries each connection method the device has switched on (ONVIF, snapshot, MJPEG, RTSP through
+go2rtc), now, with its saved settings, and answers
+`{ "name", "status", "ok", "results": [{ "method", "ok", "detail" }] }`. `ok` is `null` for a
+method that could not be checked. Does not change the device's status. The Connection
+Browser's **Test connection** button calls it.
 
-**Auth:** Required  
-**Parameters:** `device`, `profile`
+**Auth:** Read
 
 ```
-GET /data/camera-driver/ptz/status?device=FrontDoor&profile=000
+GET /data/camera-driver/device/FrontDoor/test
+```
+
+---
+
+### GET /ptz/status
+
+Returns the current PTZ position for a camera (its default profile).
+
+**Auth:** Read, or a camera token for this camera  
+**Parameters:** `device`
+
+```
+GET /data/camera-driver/ptz/status?device=FrontDoor
 ```
 
 ---
@@ -117,11 +138,17 @@ GET /data/camera-driver/ptz/status?device=FrontDoor&profile=000
 ### POST /ptz/move
 
 Starts a PTZ **continuous move** (ONVIF ContinuousMove) at the given axis
-speeds. The camera keeps moving until `/ptz/stop` is called — the UI pattern
-is press-and-hold: send `/ptz/move` on press, `/ptz/stop` on release. All
-parameters are query-string; there is no request body.
+speeds. The camera stops by itself 5 seconds later (the request carries ONVIF
+`Timeout` `PT5S`), or at `/ptz/stop`. The UI pattern is press-and-hold: send
+`/ptz/move` on press and again every 2 seconds while held, `/ptz/stop` on
+release. All parameters are query-string; there is no request body. A failure
+answers with an error status and a message (400 no PTZ on this device, 503 ONVIF
+not connected, 500 the camera refused).
 
-**Auth:** Required  
+**Auth:** Write, or a camera token for this camera that allows PTZ; and, for a
+caller using the gateway session cookie, the session's CSRF token in
+`X-CSRF-Token` (from `GET /data/app/session`, field `csrfToken`). A browser
+`Origin` other than the gateway's own is refused.  
 **Parameters:**
 
 - `device` (required) — device name
@@ -139,7 +166,7 @@ POST /data/camera-driver/ptz/move?device=FrontDoor&pan=0.5&tilt=0&zoom=0
 
 Stops all PTZ movement. Parameters are query-string; no request body.
 
-**Auth:** Required  
+**Auth:** as `/ptz/move`  
 **Parameters:** `device` (required)
 
 ```
@@ -152,12 +179,12 @@ POST /data/camera-driver/ptz/stop?device=FrontDoor
 
 Module health check. Returns JVM heap, device counts, go2rtc availability, and streaming concurrency.
 
-**Auth:** Required
+**Auth:** Read
 
 ```json
 {
   "status": "ok",
-  "version": "3.0.7",
+  "version": "4.0.0",
   "deviceCount": 3,
   "runningCount": 3,
   "onvifDeviceCount": 2,
@@ -180,7 +207,7 @@ Module health check. Returns JVM heap, device counts, go2rtc availability, and s
 
 Per-camera resource metrics. Powers the Frigate-style Dashboard table.
 
-**Auth:** Required
+**Auth:** Read
 
 ```json
 {
@@ -211,7 +238,7 @@ Per-camera resource metrics. Powers the Frigate-style Dashboard table.
 
 Full internal diagnostics — go2rtc process info, gateway thread count, streaming counters.
 
-**Auth:** Required
+**Auth:** Read
 
 ---
 
@@ -229,62 +256,65 @@ GET /data/camera-driver/auth-status
 
 ### GET /logs/gateway
 
-Recent gateway log lines filtered to camera-driver output.
+Recent log lines of this module's own loggers (`com.gaskony.camera.*`) and nothing else; the
+`moduleOnly` parameter is ignored. Parameters: `lines` (how many), `after` (event id, for
+polling), `level` (ERROR, WARN, INFO, DEBUG).
 
-**Auth:** Required
+**Auth:** Write (Administrator by default). The gateway asks a caller using the session cookie
+for its CSRF token (`X-CSRF-Token`) on this route, GET included.
 
 ---
 
 ### GET /connection-browser
 
-The React Connection Browser UI served as a web page. Shown in Gateway Config.
+The React Connection Browser UI served as a web page. The same app appears in the gateway's
+web UI under Connections > Camera Driver > Devices.
 
-**Auth:** Open (Ignition Gateway Config requires its own login)
+**Auth:** Read
 
 ---
 
 ### GET /player
 
-Embeddable video player page for use in Perspective IFRAMEs.
+Stand-alone video player page.
 
-**Auth:** Open
+**Auth:** Read
 
 ---
 
 ## Authentication
 
-All endpoints except `/auth-status`, `/connection-browser`, and `/player` require authentication.
-Three methods are accepted:
+The gateway checks every route before the module runs, with its own Read and Write permissions
+(Platform > Security). Accepted:
 
-**1. Gateway session** (standard for Perspective / Gateway Config)  
-No extra parameters — the browser's session cookie is used automatically.
+**1. Gateway session.** A browser signed in to the gateway's web UI; its cookie is sent
+automatically. Write routes also need `X-CSRF-Token` (see `/ptz/move`).
 
-**2. Basic Auth** (external tools / curl)
+**2. Ignition API token.** Create one in the gateway with the permission the route needs and
+send it the way Ignition documents for its API tokens. (The real-gateway suite does not cover
+this method yet; see docs/TESTING.md.)
 
-```bash
-curl -u admin:password \
-  "http://your-gateway:8088/data/camera-driver/snapshot?device=FrontDoor&profile=000"
-```
+**3. Security zone.** A zone the gateway grants Read or Write.
 
-**3. API key** (programmatic access)
+**4. Perspective camera token** (Camera Viewer and Camera Grid only). The component's
+gateway-side delegate issues it to a signed-in Perspective session and the component sends it
+in `X-Camera-Token`. It covers only that component's camera(s), PTZ only when the component
+offers PTZ, and ends with the component, the session's sign-in, or after 120 seconds (the
+component renews it). Nothing to configure.
 
-```http
-GET /data/camera-driver/snapshot?device=FrontDoor&profile=000&apiKey=YOUR_KEY
-```
-
-**4. Perspective session token** (Perspective components only)  
-Camera Viewer and Camera Grid components receive a short-lived token automatically from the
-gateway-side `CameraComponentDelegate`. The token is passed in the `X-Camera-Token` header and
-refreshes every ~90 seconds. No user configuration required.
+There is no module API key, no Basic authentication and no `?apiKey=` parameter (4.0.0 removed
+the unused API-key code).
 
 ---
 
 ## Rate limiting
 
-- **600 requests/minute per source IP** — deliberately high to support Perspective polling many
-  cameras simultaneously.
+- **600 requests/minute per client address** on most routes — high enough for Perspective
+  polling many cameras.
 - Returns `HTTP 429` when the limit is exceeded.
-- Proxy-aware: respects `X-Forwarded-For` and `X-Real-IP`.
+- `X-Forwarded-For` and `X-Real-IP` are believed only from proxies listed in the
+  `camera.driver.trustedProxies` JVM property (comma-separated addresses); otherwise the
+  connection's own address counts.
 
 ---
 
@@ -293,9 +323,10 @@ refreshes every ~90 seconds. No user configuration required.
 | Symptom | Likely cause | Fix |
 | ------- | ------------ | --- |
 | 404 on all routes | Wrong URL prefix | Use `/data/camera-driver/`, not `/main/data/...` |
-| 401 in Perspective | No session / token | Use Camera Viewer/Grid components (they handle auth); or add API key |
-| 404 device not found | Name mismatch | Check exact name in Config → OPC UA → Device Connections (case-sensitive) |
-| 503 device not connected | Camera unreachable | Verify network path; check device status in OPC Browser |
+| 401/403 in Perspective | Session not signed in, or a request for a camera the component does not show | Sign the session in; use Camera Viewer/Grid (they handle tokens) |
+| 403 on `/ptz/*` or `/logs/gateway` from the browser | Missing Write permission or `X-CSRF-Token` | Use an administrator (or grant Write), send the session's CSRF token |
+| 404 device not found | Name mismatch | Check the exact name under Connections > Devices (case-sensitive) |
+| 503 device not connected | Camera unreachable or credentials wrong | Read the device status (Connections > Devices, or `/device/:name/status`); use **Test connection** |
 | 429 rate limited | Too many requests | Reduce polling interval, or consolidate components |
 | Snapshot returns HTML | Camera error page passed through | Check camera credentials; JPEG-header validation rejects these but logs the error |
 
@@ -317,14 +348,15 @@ depend on that ONVIF call.
 
 **If HTTP snapshots fail on an ONVIF camera:**
 
-- Use the device's RTSP stream instead — it's in the OPC-UA tag
-  `[default]OPC UA/<DeviceName>/Profiles/<ProfileName>/StreamUri` and works
+- Use the device's RTSP stream instead — it's in the device's OPC UA node
+  `MediaProfiles/<profile>/StreamUri` (without credentials) and works
   regardless of snapshot support.
 - Or switch that device to direct URLs and supply the camera's own snapshot
   URL, bypassing the ONVIF call entirely.
 
-**Checking a camera before relying on ONVIF:** create the device, then check
-OPC UA Tag Browser for `[DeviceName]/Profiles/*` — at least one profile with a
+**Checking a camera before relying on ONVIF:** create the device and press
+**Test connection** in the Connection Browser, or check the OPC browser for
+`[DeviceName]/MediaProfiles/*` — at least one profile with a
 populated `StreamUri` confirms ONVIF discovery is working; a populated
 `SnapshotUri` does not guarantee the snapshot endpoint will actually succeed
 against that camera.

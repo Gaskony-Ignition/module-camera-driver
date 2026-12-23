@@ -36,7 +36,7 @@ The module is done when, on a clean Ignition 8.3 gateway:
    `CameraStreamEngine` client
 4. PTZ works from Perspective against an ONVIF camera (correct service port!)
 5. Device status/info/profiles appear as OPC-UA tags; connection loss alarms
-6. Pre-v3.0.0 device profiles still load via the legacy alias type
+6. Pre-v3.0.0 device profiles: removed in 4.0.0 by the owner's decision; the CHANGELOG upgrade note says how to move them
 7. All endpoints authenticated + rate-limited; XML parsing XXE-proof
 8. The admin can verify a newly added camera — live view, snapshot, PTZ,
    status — entirely from the gateway Connection Browser, without the Designer

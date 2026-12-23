@@ -145,7 +145,7 @@ function CamerasView({ onViewChange: _onViewChange }: CamerasViewProps) {
           <div className="no-devices-msg">
             <Camera size={32} className="no-devices-icon" />
             <p className="no-devices-title">No camera devices configured</p>
-            <p>Create device connections in Config &gt; OPC UA &gt; Device Connections</p>
+            <p>Create device connections under Connections &gt; Devices</p>
           </div>
         )}
 

@@ -155,8 +155,9 @@ async function withRig(fn) {
     mj['com.gaskony.camera.opcua'] = { filename: `${HOME}/user-lib/modules/CameraDriver-unsigned.modl`, onStartup: 'enabled' };
     fs.writeFileSync(path.join(tmp, 'modules.json'), JSON.stringify(mj, null, 2));
     docker('cp', path.join(tmp, 'modules.json'), `${GW_NAME}:${HOME}/data/modules.json`);
-    const fixture = path.join(__dirname, 'fixture', 'CameraTest');
-    if (fs.existsSync(fixture)) docker('cp', fixture, `${GW_NAME}:${HOME}/data/projects/CameraTest`);
+    // The Perspective test project (tests/fixture.js), built fresh for every rig.
+    const fixture = require('./fixture').build(tmp);
+    docker('cp', fixture, `${GW_NAME}:${HOME}/data/projects/CameraTest`);
     docker('exec', '-u', '0', GW_NAME, 'chown', '-R', 'ignition:ignition', `${HOME}/user-lib/modules`, `${HOME}/data/modules.json`, `${HOME}/data/projects`);
     fs.rmSync(tmp, { recursive: true, force: true });
     docker('restart', GW_NAME);

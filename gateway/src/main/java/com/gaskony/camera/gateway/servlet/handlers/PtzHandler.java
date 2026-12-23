@@ -30,12 +30,12 @@ public class PtzHandler extends BaseHandler {
         if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
         }
-        if (!csrfOk(requestContext, response)) {
-            return null;
-        }
-
         CameraDevice device = resolvePtzDevice(requestContext, response);
         if (device == null) {
+            return null;
+        }
+        // After the input checks (which change nothing), before anything reaches the camera.
+        if (!csrfOk(requestContext, response)) {
             return null;
         }
 
@@ -68,12 +68,12 @@ public class PtzHandler extends BaseHandler {
         if (!RateLimiter.checkRateLimit(requestContext.getRequest(), response)) {
             return null;
         }
-        if (!csrfOk(requestContext, response)) {
-            return null;
-        }
-
         CameraDevice device = resolvePtzDevice(requestContext, response);
         if (device == null) {
+            return null;
+        }
+        // After the input checks (which change nothing), before anything reaches the camera.
+        if (!csrfOk(requestContext, response)) {
             return null;
         }
 
@@ -150,8 +150,10 @@ public class PtzHandler extends BaseHandler {
             response.sendError(403, "Cross-origin PTZ request refused");
             return false;
         }
-        String cameraToken = req.getHeader(com.gaskony.camera.gateway.auth.SessionTokenStore.HEADER);
-        if (cameraToken != null && !cameraToken.isEmpty()) {
+        // A valid PTZ token for this camera proves the caller; a header that merely is present
+        // proves nothing, so anything else goes through the session check below.
+        if (com.gaskony.camera.gateway.auth.SessionTokenStore.allows(req, ctx.getParameter("device"),
+                com.gaskony.camera.gateway.auth.SessionTokenStore.Scope.PTZ)) {
             return true;
         }
         java.util.Optional<? extends WebUiSession> session = WebUiSession.find(ctx);

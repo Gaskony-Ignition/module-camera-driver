@@ -221,7 +221,7 @@ sequenceDiagram
     Note over IG,G2: setup() — register only, no work
     IG->>Hook: setup()
     Hook->>G2: create manager (no process yet)
-    Hook->>Ext: register "Camera" type + legacy alias
+    Hook->>Ext: register the "Camera" device type
     Hook->>IG: mount Connection Browser UI + config menu
 
     Note over IG,G2: startup() — start services, never block
@@ -309,8 +309,8 @@ sequenceDiagram
 
     rect rgb(60,30,30)
     Note over H,R: Security gate (in order)
-    H->>A: authenticated? (session / token / API key)
-    A-->>H: ok / 401
+    H->>A: gateway route check (Read/Write permission or camera token)
+    A-->>H: ok / 401 / 403
     H->>R: under 600 req/min for this IP?
     R-->>H: ok / 429
     H->>H: under 50 concurrent snapshots? else 503
@@ -364,7 +364,7 @@ RTSP camera in formats a browser *can* play.
 
 ```mermaid
 graph LR
-    cam["IP Camera<br/>RTSP"] -->|"rtsp://"| g2["go2rtc process<br/>127.0.0.1:1984<br/>(localhost only)"]
+    cam["IP Camera<br/>RTSP"] -->|"rtsp://"| g2["go2rtc process<br/>API 127.0.0.1:1984 (Basic auth)<br/>WebRTC media :8555"]
 
     g2 -->|"native"| mp4["MP4 / fMP4<br/>/api/stream.mp4"]
     g2 -->|"via ffmpeg"| mjpeg["MJPEG<br/>/api/stream.mjpeg"]
@@ -378,11 +378,10 @@ graph LR
 ```
 
 **How it fits together:**
-- **Binaries are bundled, not installed.** go2rtc (v1.9.4) and ffmpeg are downloaded at *build* time,
+- **Binaries are bundled, not installed.** go2rtc (1.11.0) and ffmpeg (7.0.2 Linux, 9.1 Windows) are downloaded at *build* time, checked against pinned SHA-256 digests,
   cached, and packed into the `.modl`. `Go2RtcManager` extracts them at runtime — nothing for the
   user to install.
-- **go2rtc listens on `127.0.0.1:1984` only** — localhost-bound, so it's not exposed on the network;
-  all external access goes through the authenticated `/data/camera-driver/*` endpoints.
+- **go2rtc's API listens on `127.0.0.1:1984` only**, with Basic authentication even for local callers; RTSP and SRTP are off. Only WebRTC media (8555) faces the network. All other access goes through the `/data/camera-driver/*` routes, each checked by the gateway (SECURITY.md).
 - **Streams are registered dynamically.** When a Camera device finds its RTSP URL it calls
   `addStream(deviceName, url)`; go2rtc then serves that camera by name.
 - **It self-heals.** A monitor thread restarts go2rtc up to 5 times with exponential backoff if the
@@ -423,14 +422,14 @@ prose docs — if you change one in code, change it here too.
 |-------|-------|
 | Module ID | `com.gaskony.camera.opcua` |
 | Device type ID | `com.gaskony.camera.Camera` |
-| Legacy alias type ID (pre-3.0 configs) | `com.onvif.driver.Camera` |
-| go2rtc port (localhost only) | `127.0.0.1:1984` |
-| go2rtc version | 1.9.4 |
+| go2rtc API (loopback, Basic auth) | `127.0.0.1:1984` |
+| go2rtc WebRTC media (all interfaces) | `8555` TCP+UDP |
+| go2rtc RTSP / SRTP | off |
+| go2rtc version | 1.11.0 |
 | HTTP rate limit | 600 req/min per IP |
 | Max concurrent snapshots | 50 |
 | Snapshot coalescing TTL | 4 seconds |
 | Session token TTL | 120 seconds (2 min) |
-| Auth lockout | 5 failures → 15 min lockout |
 | Per-path probe timeout | 1000 ms |
 | RTSP default port | 554 |
 | go2rtc auto-restart | 5 attempts, exponential backoff |
@@ -466,7 +465,7 @@ All endpoints are under `/data/camera-driver/*`. Most pass the [§6 security gat
 
 Perspective views run in the browser but their `fetch()` calls carry no Gateway WebUI session cookie
 — they would always receive `401` from the normal auth gate. The module solves this with a
-**session-token handshake** that requires no API key and no user configuration.
+**session-token handshake**: a token issued only to a signed-in session, for the camera(s) that component shows (PTZ only if it offers PTZ), revoked with the component or the sign-in. See SECURITY.md.
 
 ```mermaid
 sequenceDiagram

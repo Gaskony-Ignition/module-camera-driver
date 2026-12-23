@@ -74,9 +74,13 @@ public final class SessionTokenStore {
      */
     public static String mint(Object owner, Set<String> cameras, boolean ptz, BooleanSupplier sessionLive) {
         purgeExpired();
-        if (TOKENS.size() >= MAX_TOKENS) {
-            logger.warn("SessionTokenStore exceeded {} tokens - clearing", MAX_TOKENS);
-            TOKENS.clear();
+        // Over the cap, drop the tokens closest to expiry rather than all of them, so one
+        // burst of components cannot sign every other viewer out at once.
+        while (TOKENS.size() >= MAX_TOKENS) {
+            TOKENS.entrySet().stream().min(java.util.Map.Entry.comparingByValue(
+                    java.util.Comparator.comparingLong(Grant::expiresAt)))
+                .ifPresent(e -> TOKENS.remove(e.getKey()));
+            logger.warn("SessionTokenStore reached {} tokens - dropped the oldest", MAX_TOKENS);
         }
         byte[] raw = new byte[32];
         SECURE_RANDOM.nextBytes(raw);

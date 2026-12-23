@@ -78,39 +78,45 @@ auto-detected via ONVIF when enabled.
 - Multi-protocol camera connectivity (RTSP, MJPEG, snapshot URLs, ONVIF)
 - **Sub-second live video via WebRTC** (v3.1.0+), with automatic MSE → snapshot fallback
 - PTZ control from Perspective and the gateway Connection Browser
-- Authenticated HTTP endpoints (session auth, Basic Auth, API key, Perspective session tokens)
-- Per-IP rate limiting (DoS protection)
+- HTTP endpoints checked by the gateway's own Read/Write permissions, plus per-camera Perspective
+  tokens (see [SECURITY.md](SECURITY.md))
+- Device status that says why a camera is not working, and a **Test connection** action
+- Per-IP rate limiting
 - Bundled go2rtc and ffmpeg for RTSP-to-browser streaming — no external media server
 - Hierarchical OPC-UA address space with camera data
 - Connection Browser UI in Gateway Config (dashboard, live grid, diagnostics)
 - Perspective `CameraViewer` and `CameraGrid` components
-- Configurable SSL/TLS validation modes
-- 550+ automated tests with 100% pass rate (gateway/common JUnit + web-ui vitest)
+- One SSL/TLS validation setting per device, for every request to that camera
+- Unit tests, plus a real-gateway suite that drives a Docker gateway, a browser and simulated
+  cameras ([docs/TESTING.md](docs/TESTING.md))
 
 ## How to use it
 
 ### 1. Install
 
-Gateway web UI → **Config → System → Modules → Install or Upgrade a Module** →
-upload the signed `.modl`. No gateway restart is required — the module
-hot-loads.
+Install the `.modl` on the gateway's Modules page. Upgrading from 3.x: read
+the 4.0.0 notes in [CHANGELOG.md](CHANGELOG.md) first (removed device-type alias,
+removed API keys, new permissions).
 
-**WebRTC note:** the bundled go2rtc listens for WebRTC media on port **8555**
-(TCP+UDP). Host-network deployments need nothing. Docker *bridge*-network
-deployments must publish `-p 8555:8555 -p 8555:8555/udp` and list the
-host-reachable IP in `data/camera-driver/go2rtc/webrtc-candidates.txt` (one
-`host:port` per line). If WebRTC cannot connect, playback silently falls back
-to MSE.
+**Ports.** Besides the gateway's own web port, the module opens one port to the
+network: **8555** (TCP and UDP), where the bundled go2rtc carries WebRTC video to
+browsers. go2rtc's API listens on 127.0.0.1:1984 only, and its RTSP and SRTP
+servers are off. Docker *bridge*-network deployments must publish
+`-p 8555:8555 -p 8555:8555/udp` and list the host-reachable IP in
+`data/camera-driver/go2rtc/webrtc-candidates.txt` (one `host:port` per line).
+If WebRTC cannot connect, playback falls back to MSE through the gateway. The
+full table and a hardening guide are in [SECURITY.md](SECURITY.md).
 
 ### 2. Configure a device
 
-1. Gateway → Config → OPC UA → Device Connections
-2. Create new Device → Select **"Camera"**
-3. Enter the camera IP address, username, and password
+1. Gateway web UI → **Connections → Devices → Create Device Connection**
+2. Select **Camera**
+3. Enter the camera IP address, ONVIF port, username, and password
 4. Enable the connection methods the camera supports (RTSP, MJPEG, Snapshot, ONVIF)
-5. For RTSP/MJPEG/snapshot, either enter URLs directly or enable ONVIF to auto-detect them
-6. Save and view tags in OPC Browser, or open the Connection Browser
-   (`/data/camera-driver/connection-browser`)
+5. For RTSP and snapshots, enter URLs or let ONVIF find them; MJPEG needs its URL entered
+6. Save. The device list shows **Running**, or **Error:** with the reason (wrong
+   password, no answer, certificate not trusted). The Connection Browser
+   (Connections → Camera Driver → Devices) has a **Test connection** button.
 
 Don't have a camera handy? The screenshots above were captured against
 synthetic RTSP sources — no hardware required to try the module:
@@ -123,9 +129,7 @@ scripts/demo-cameras.sh down     # finished — leaves nothing behind
 
 That publishes `rtsp://127.0.0.1:8556/cam1` (test pattern) and
 `rtsp://127.0.0.1:8556/cam2` (colour bars, so a two-tile CameraGrid is
-obviously showing two cameras). Port 8556 rather than 8554 because the
-gateway's own bundled go2rtc owns 8554 when the gateway is host-networked, and
-the collision shows up as a stream that never opens rather than a port error.
+obviously showing two cameras) on port 8556.
 
 Then create a Camera device as above with RTSP enabled, Snapshot/MJPEG/ONVIF
 disabled, and **RTSP URL Override** set to `rtsp://127.0.0.1:8556/cam1` (and,
@@ -151,17 +155,18 @@ All fields belong to the single **Camera** device type.
 
 **General**: Device Name, Enabled
 
-**Connection**: IP Address, Port, Username, Password, Use HTTPS, Connection Timeout, SSL Validation Mode
+**Connection**: IP Address, ONVIF Port, Username, Password, Connection Timeout
 
-**Streams** (connection methods): RTSP Stream, MJPEG Stream, Snapshot, ONVIF / PTZ, plus optional RTSP URL / Snapshot URL / MJPEG URL overrides
+**Streams** (connection methods): RTSP Stream, Snapshot, MJPEG Stream, ONVIF / PTZ
 
-**Advanced**: Poll Interval (ONVIF only)
+**Advanced**: RTSP URL Override, Snapshot URL Override, MJPEG URL (MJPEG is never guessed), Use HTTPS, SSL/TLS Validation Mode (Strict or Insecure, for every request to the camera), Poll Interval (ONVIF only)
 
 ## HTTP Endpoints
 
-All endpoints are at `/data/camera-driver/*`. They require authentication (session, Basic Auth, API key or
-Perspective session token) except `/auth-status`, which reports whether the caller is authenticated, and
-`/mse-player.js`, a static script the player page loads.
+All endpoints are at `/data/camera-driver/*`. The gateway checks each against its own Read or Write
+permission (or a Perspective component's camera token) except `/auth-status`, which reports whether the
+caller is authenticated, and `/mse-player.js`, a static script the player page loads. Who may call what:
+[SECURITY.md](SECURITY.md#who-may-call-what).
 
 | Endpoint | Description |
 | ---------- | ------------- |
@@ -172,19 +177,20 @@ Perspective session token) except `/auth-status`, which reports whether the call
 | `POST /data/camera-driver/ptz/stop?device=X` | PTZ stop (release) |
 | `/data/camera-driver/ptz/status?device=X` | Current PTZ position |
 | `/data/camera-driver/devices` | List all devices |
-| `/data/camera-driver/device/:name/status` | Device status |
+| `/data/camera-driver/device/:name/status` | Device status (with the reason when in error) |
+| `/data/camera-driver/device/:name/test` | Try each connection method now |
 | `/data/camera-driver/connection-browser` | Connection Browser UI |
 | `/data/camera-driver/player` | Stand-alone live player page |
 | `/data/camera-driver/mse-player.js` | Player script used by the player page (no authentication) |
 | `/data/camera-driver/auth-status` | `{"authenticated": true/false}` for the caller (no authentication) |
 | `/data/camera-driver/diagnostics` | go2rtc and per-device diagnostics |
-| `/data/camera-driver/logs/gateway` | Recent gateway log lines (module-tagged by default) |
+| `/data/camera-driver/logs/gateway` | This module's recent log lines (administrators) |
 | `/data/camera-driver/health` | Health check |
 | `/data/camera-driver/metrics` | Per-camera resource metrics |
 
 ## Current Status
 
-**Version**: 4.0.0 | **Status**: Production Ready
+**Version**: 4.0.0
 
 The gateway UI, the standalone dedicated page and the Perspective `CameraViewer`/`CameraGrid` components meet WCAG 2.1 AA, with one recorded exception in [a11y.json](a11y.json): Chromium never draws a focus ring on the standalone page's content frame once it holds a loaded document.
 
@@ -195,8 +201,9 @@ The gateway UI, the standalone dedicated page and the Perspective `CameraViewer`
 | [CHANGELOG.md](CHANGELOG.md) | Version history |
 | [docs/PROJECT_CHARTER.md](docs/PROJECT_CHARTER.md) | Purpose, definition of done, won't-do list |
 | [docs/USAGE.md](docs/USAGE.md) | HTTP endpoint usage guide |
-| [SECURITY.md](SECURITY.md) | Security architecture |
-| [docs/TESTING.md](docs/TESTING.md) | Testing guide |
+| [SECURITY.md](SECURITY.md) | Threat model, ports and listeners, who may call what, hardening guide |
+| [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) | Bundled software, its licences, and the ffmpeg (GPL) source offer |
+| [docs/TESTING.md](docs/TESTING.md) | How to run the unit and real-gateway tests; the action inventory |
 | [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Known issues |
 
 ## Camera Resources
@@ -216,7 +223,7 @@ The gateway UI, the standalone dedicated page and the Perspective `CameraViewer`
 ./gradlew clean build        # Build module
 ./gradlew test               # Run tests
 ./gradlew clean build test   # Build and test
-# Output: build/CameraDriver-4.0.0.modl
+# Output: build/CameraDriver-4.0.0.modl (CameraDriver-4.0.0.unsigned.modl without a signing key)
 ```
 
 ## License
@@ -225,6 +232,6 @@ Apache License 2.0 — see [LICENSE](LICENSE) for details.
 
 Copyright (c) 2025 Gaskony
 
-- **GitHub**: <https://github.com/Gaskony-Ignition/ignition-module-camera-driver>
-- **Issues**: <https://github.com/Gaskony-Ignition/ignition-module-camera-driver/issues>
+- **GitHub**: <https://github.com/Gaskony-Ignition/module-camera-driver>
+- **Issues**: <https://github.com/Gaskony-Ignition/module-camera-driver/issues>
 - **Security Policy**: See [SECURITY.md](SECURITY.md)

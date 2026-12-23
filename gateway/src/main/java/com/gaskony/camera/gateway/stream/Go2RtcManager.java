@@ -1,5 +1,6 @@
 package com.gaskony.camera.gateway.stream;
 
+import com.gaskony.camera.gateway.util.CredentialUtil;
 import org.apache.hc.client5.http.classic.methods.HttpDelete;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPut;
@@ -272,7 +273,8 @@ public class Go2RtcManager {
         try (var reader = proc.inputReader(StandardCharsets.UTF_8)) {
             String line;
             while ((line = reader.readLine()) != null) {
-                logger.debug("[go2rtc] {}", line);
+                // go2rtc names a failing source by its URL, which carries the camera's password.
+                logger.debug("[go2rtc] {}", CredentialUtil.redactUserInfoInText(line));
             }
         } catch (IOException e) {
             if (!shuttingDown.get()) {
@@ -377,6 +379,15 @@ public class Go2RtcManager {
 
         try {
             Files.createDirectories(configDir);
+            // The file holds the API password: owner read/write only, where the file system
+            // has POSIX permissions (not on Windows).
+            Files.deleteIfExists(configPath);
+            try {
+                Files.createFile(configPath, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
+            } catch (UnsupportedOperationException e) {
+                Files.createFile(configPath);
+            }
             Files.writeString(configPath, config, StandardCharsets.UTF_8);
             logger.debug("go2rtc config written to: {}", configPath);
             return configPath;

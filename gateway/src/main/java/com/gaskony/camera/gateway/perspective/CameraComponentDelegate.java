@@ -2,15 +2,15 @@ package com.gaskony.camera.gateway.perspective;
 
 import com.gaskony.camera.common.CameraComponents;
 import com.gaskony.camera.gateway.auth.SessionTokenStore;
-import com.inductiveautomation.ignition.common.gson.JsonArray;
-import com.inductiveautomation.ignition.common.gson.JsonElement;
 import com.inductiveautomation.ignition.common.gson.JsonObject;
+import com.inductiveautomation.ignition.common.model.values.QualifiedValue;
 import com.inductiveautomation.perspective.common.api.PropertyType;
 import com.inductiveautomation.perspective.gateway.api.Component;
 import com.inductiveautomation.perspective.gateway.api.ComponentModelDelegate;
 import com.inductiveautomation.perspective.gateway.api.Session;
 import com.inductiveautomation.perspective.gateway.api.WebAuthStatus;
 import com.inductiveautomation.perspective.gateway.messages.EventFiredMsg;
+import com.inductiveautomation.perspective.gateway.property.PropertyTree;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -74,10 +74,11 @@ public class CameraComponentDelegate extends ComponentModelDelegate {
                 fireEvent(EVENT_TOKEN, payload);
                 return;
             }
-            JsonObject props = component.getPropertyTreeOf(PropertyType.props).toJson();
+            PropertyTree props = component.getPropertyTreeOf(PropertyType.props);
             boolean grid = CameraComponents.GRID_ID.equals(component.getType());
             Set<String> cameras = grid ? cameraList(props) : single(props, "deviceName");
-            boolean ptz = !grid && bool(props, "showPtzControls");
+            boolean ptz = !grid && Boolean.TRUE.equals(value(props, "showPtzControls"));
+            log.debugf("Camera token for %s: cameras %s, PTZ %s", component.getComponentAddressPath(), cameras, ptz);
             // Each refresh replaces this component's earlier tokens, so a token minted for the
             // camera the component used to show stops working as soon as the new one exists.
             SessionTokenStore.revokeOwner(this);
@@ -98,31 +99,33 @@ public class CameraComponentDelegate extends ComponentModelDelegate {
         return auth != null && auth.isAuthenticated() && auth.isAuthorized();
     }
 
-    private static Set<String> single(JsonObject props, String key) {
+    /** A property's plain value (the tree stores qualified values). */
+    private static Object value(PropertyTree props, String key) {
+        return props.read(key).map(QualifiedValue::getValue).orElse(null);
+    }
+
+    private static Set<String> single(PropertyTree props, String key) {
         Set<String> out = new LinkedHashSet<>();
-        JsonElement v = props.get(key);
-        if (v != null && v.isJsonPrimitive() && !v.getAsString().isEmpty()) {
-            out.add(v.getAsString());
+        Object v = value(props, key);
+        if (v != null && !v.toString().isEmpty()) {
+            out.add(v.toString());
         }
         return out;
     }
 
-    private static Set<String> cameraList(JsonObject props) {
+    /** The grid's camera names, read element by element (cameras[0], cameras[1], ...). */
+    private static Set<String> cameraList(PropertyTree props) {
         Set<String> out = new LinkedHashSet<>();
-        JsonElement v = props.get("cameras");
-        if (v != null && v.isJsonArray()) {
-            JsonArray arr = v.getAsJsonArray();
-            for (JsonElement e : arr) {
-                if (e != null && e.isJsonPrimitive() && !e.getAsString().isEmpty()) {
-                    out.add(e.getAsString());
-                }
+        // The grid shows at most 4 x 4 cells.
+        for (int i = 0; i < 16; i++) {
+            Object v = value(props, "cameras[" + i + "]");
+            if (v == null) {
+                break;
+            }
+            if (!v.toString().isEmpty()) {
+                out.add(v.toString());
             }
         }
         return out;
-    }
-
-    private static boolean bool(JsonObject props, String key) {
-        JsonElement v = props.get(key);
-        return v != null && v.isJsonPrimitive() && v.getAsJsonPrimitive().isBoolean() && v.getAsBoolean();
     }
 }

@@ -233,4 +233,12 @@ class CredentialUtilTest {
         String result = CredentialUtil.embedCredentials("rtsp://camera/stream", "admin:extra", "pass");
         assertThat(result).isEqualTo("rtsp://admin%3Aextra:pass@camera/stream");
     }
+
+    @Test
+    void redactUserInfo_RemovesCredentialsFromUrlsAndText() {
+        assertThat(CredentialUtil.redactUserInfo("rtsp://u:p%40ss@10.0.0.5:554/s")).isEqualTo("rtsp://10.0.0.5:554/s");
+        assertThat(CredentialUtil.redactUserInfo("http://10.0.0.5/a@b")).isEqualTo("http://10.0.0.5/a@b");
+        assertThat(CredentialUtil.redactUserInfoInText("error url=rtsp://admin:secret@cam/1 and http://x:y@h/p"))
+            .isEqualTo("error url=rtsp://cam/1 and http://h/p");
+    }
 }

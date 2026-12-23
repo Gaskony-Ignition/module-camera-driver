@@ -132,16 +132,21 @@ export function saveSnapshot(
     } else {
         // In WebRTC/MSE mode or no blob available, fetch a fresh snapshot
         fetch(API.snapshot(deviceName), { credentials: 'include', headers: cameraAuthHeaders(holder.get()) })
-            .then(r => r.blob())
+            .then(r => {
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                return r.blob();
+            })
             .then(blob => {
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
                 a.download = filename;
                 a.click();
-                URL.revokeObjectURL(url);
+                // Revoking at once can cancel the download before the browser has read the
+                // blob; give it time.
+                window.setTimeout(() => URL.revokeObjectURL(url), 10000);
             })
-            .catch(() => { /* silent */ });
+            .catch(() => { /* nothing to save; the viewer's status already shows any error */ });
     }
 }
 

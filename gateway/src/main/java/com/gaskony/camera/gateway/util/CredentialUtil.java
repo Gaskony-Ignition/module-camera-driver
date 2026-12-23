@@ -144,4 +144,12 @@ public final class CredentialUtil {
         }
         return url.substring(0, start) + url.substring(at + 1);
     }
+
+    private static final java.util.regex.Pattern USERINFO_IN_TEXT =
+        java.util.regex.Pattern.compile("([A-Za-z][A-Za-z0-9+.-]*://)[^/@\\s\"']+@");
+
+    /** {@link #redactUserInfo} for every URL inside free text (another program's log line). */
+    public static String redactUserInfoInText(String text) {
+        return text == null ? null : USERINFO_IN_TEXT.matcher(text).replaceAll("$1");
+    }
 }

@@ -27,9 +27,9 @@
 set -euo pipefail
 
 CONTAINER="${DEMO_CAMERAS_CONTAINER:-camera-driver-demo-cameras}"
-# 8554 is deliberately avoided: the gateway's own bundled go2rtc already owns it
-# when the gateway is host-networked, and the collision surfaces as a stream
-# that simply never opens rather than as a port error.
+# 8556 rather than RTSP's usual 8554: the bundled go2rtc of module versions
+# before 4.0.0 listened on 8554, and a host-networked gateway running one would
+# collide with the demo (as a stream that never opens, not as a port error).
 PORT="${DEMO_CAMERAS_PORT:-8556}"
 IMAGE="${DEMO_CAMERAS_IMAGE:-bluenviron/mediamtx:latest-ffmpeg}"
 

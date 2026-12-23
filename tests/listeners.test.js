@@ -85,10 +85,19 @@ test('on the gateway host, the go2rtc API refuses callers without its credential
   // Another process on the same host: loopback, no Authorization, then a wrong one.
   const req = (extra) => t.inGateway(String.raw`exec 3<>/dev/tcp/127.0.0.1/1984 && printf 'GET /api/streams HTTP/1.0\r\nHost: 127.0.0.1\r\n${extra}\r\n' >&3 && head -c 4096 <&3`);
   const none = req('');
+  // An endpoint the module does not use must not exist at all, password or not.
+  const config = t.inGateway(String.raw`exec 3<>/dev/tcp/127.0.0.1/1984 && printf 'GET /api/config HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' >&3 && head -c 2048 <&3`);
+  assert.match(config.split('\r\n')[0], / (401|404) /, 'go2rtc /api/config answered');
+  assert.doesNotMatch(config, /rtsp:\/\/|api:/, 'go2rtc configuration leaked');
   const wrong = req('Authorization: Basic YWRtaW46YWRtaW4=\\r\\n');
   console.log('no credentials:', none.split('\r\n')[0], '| wrong credentials:', wrong.split('\r\n')[0]);
   for (const r of [none, wrong]) {
     assert.match(r.split('\r\n')[0], / 401 /, 'go2rtc API answered without valid credentials');
     assert.doesNotMatch(r, /rtsp:\/\//, 'stream source URLs leaked');
   }
+});
+
+test('go2rtc.yaml, which holds the API password, is readable by its owner only', () => {
+  const mode = t.inGateway('stat -c %a /usr/local/bin/ignition/data/camera-driver/go2rtc/go2rtc.yaml').trim();
+  assert.strictEqual(mode, '600');
 });

@@ -34,7 +34,8 @@ function App() {
     try {
       const res = await apiFetch(API_ENDPOINTS.health)
 
-      if (res.status === 401) {
+      // 403: signed in, but without the gateway's Read permission; the same screen applies.
+      if (res.status === 401 || res.status === 403) {
         setStatus('auth_required')
         intervalRef.current = 10000
       } else if (res.ok) {
@@ -108,7 +109,7 @@ function App() {
               <div className="auth-divider" />
               <div className="auth-icon">&#128274;</div>
               <h2>Authentication Required</h2>
-              <p>You must be logged in to the Ignition Gateway to use this module.</p>
+              <p>You must be logged in to the Ignition Gateway, as a user with its Read permission, to use this module.</p>
               <a href="/web/login" target="_top" className="auth-login-btn">
                 Log In to Gateway
               </a>

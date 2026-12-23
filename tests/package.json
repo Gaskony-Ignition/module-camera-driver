@@ -1,0 +1,15 @@
+{
+  "name": "camera-driver-real-gateway-tests",
+  "private": true,
+  "description": "Real-gateway suite for the Camera Driver module: see docs/TESTING.md",
+  "scripts": {
+    "test": "node run.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "node-opcua": "2.198.1",
+    "playwright": "1.66.1"
+  }
+}
