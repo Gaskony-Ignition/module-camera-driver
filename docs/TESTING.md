@@ -41,7 +41,8 @@ module's routes never answer. A module whose `module.xml` names a licence is ref
 harness does not record licence acceptance). Everyday runs keep the unsigned build. The signed
 route has not been run in the development sandbox, which has no signing key; the fingerprint
 reading (first certificate of concatenated PEM certificates, which is what signed .modl files
-carry, or of PEM PKCS#7, DER PKCS#7 or bare DER X.509) is checked against all five forms.
+carry, or of PEM PKCS#7, DER PKCS#7 or bare DER X.509) is checked against all five forms by
+`tests/unit/cert-fingerprint.test.js`.
 
 `tests/run.js` starts `tests/rig.js`: a Docker network with a throwaway
 `inductiveautomation/ignition:8.3.10` gateway (unsigned module, allowed with
@@ -78,6 +79,7 @@ Suites, each run from the repository root:
 |---|---|---|
 | JUnit | gateway and common classes, against mocks | `./gradlew test` |
 | Vitest | web-ui components and the token/error logic, in jsdom | `./gradlew :web-ui:frontendTest` |
+| harness unit | `tests/unit/cert-fingerprint.test.js`: the release run's reading of the signer's certificate (Docker only, no gateway) | `node --test tests/unit/cert-fingerprint.test.js` |
 | listeners | `tests/listeners.test.js`: go2rtc ports and interfaces, unauthenticated reads | `node tests/run.js listeners` |
 | security | `tests/security.test.js`: every route refused without the right credentials | `node tests/run.js security` |
 | devices | `tests/devices.test.js`: device REST routes against the simulated cameras | `node tests/run.js devices` |
@@ -157,7 +159,7 @@ real result. "uncovered" rows say why.
 | PTZ pad: hold Pan right (move repeats, release stops), Tilt up, Zoom in | perspective: "PTZ pad: holding Pan right ..." |
 | PTZ pad hidden for a camera without PTZ | perspective: "PTZ pad is not shown for a camera without PTZ ..." |
 | Save snapshot (with and without the overlay); `showSaveButton` false hides it | perspective: "Save snapshot: ..." |
-| Save snapshot when the camera does not answer: the viewer says "Snapshot not saved: ...", nothing downloads | perspective: "Save snapshot when the camera does not answer ..." (camera container paused); unit: saveSnapshot.test.ts |
+| Save snapshot that cannot reach the gateway: the viewer says "Snapshot not saved: ...", nothing downloads | perspective: "Save snapshot that cannot reach the gateway ..." (the snapshot request is blocked in the browser); unit: saveSnapshot.test.ts |
 | Camera in error: `error` output, `onError`, Retry | perspective: "a camera in error: ..." |
 | Browser rewrites `deviceName` / `showPtzControls`: no token for the new camera or PTZ | perspective: "a camera named by the browser gets no token ..." |
 | A component that leaves the page (in-session navigation) stops asking for tokens | perspective: "a camera component that has left the page stops asking for tokens" (request pace scaled to 1/20 for the test) |

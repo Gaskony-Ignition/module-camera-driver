@@ -98,8 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   viewer plays again or is pointed at another camera); the save button works with the overlay
   off; the PTZ pad shows only for cameras with PTZ; PTZ failures are shown. Camera Grid cells
   get a Retry button.
-- Camera Viewer: a snapshot that cannot be saved (the camera does not answer, the request is
-  refused) says "Snapshot not saved: ..." over the picture; it used to fail without a word.
+- Camera Viewer: a snapshot that cannot be saved (the gateway cannot be reached, or it refuses
+  the request) says "Snapshot not saved: ..." over the picture; it used to fail without a word.
 - Connection Browser: copy confirms (or says why it could not); camera groups can be renamed
   and deleted; Manage Groups opens with the cursor in the group name field (it used to land on
   the dialog's Close button).

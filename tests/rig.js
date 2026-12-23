@@ -214,7 +214,8 @@ async function withRig(fn) {
       // signer's certificate fingerprint. The welcome page shows no trust step for it.
       modDir = `${HOME}/data/var/ignition/modl`;
       const dest = `${modDir}/${path.basename(modl)}`;
-      docker('exec', '-u', '0', GW_NAME, 'mkdir', '-p', modDir);
+      // As the gateway's own user: the parents exist and are its own, so nothing is left root-owned.
+      docker('exec', GW_NAME, 'mkdir', '-p', modDir);
       docker('cp', modl, `${GW_NAME}:${dest}`);
       mj['com.gaskony.camera.opcua'] = { filename: dest, onStartup: 'enabled', certFingerprint: certFingerprint(modl) };
     } else {
