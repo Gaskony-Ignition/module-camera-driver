@@ -74,6 +74,10 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
 
     /** Delay before asking again when no reply has come; doubles to at most 15 s. */
     private retryMs = 2000;
+    /** Requests sent since the last reply; asking stops after MAX_UNANSWERED. */
+    private unanswered = 0;
+    private disposed = false;
+    private static readonly MAX_UNANSWERED = 8;
 
     constructor(componentStore: ComponentStore) {
         super(componentStore);
@@ -86,6 +90,21 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
      * startup) can be lost, and without a retry the viewer stayed at "Connecting" for good.
      */
     requestToken(): void {
+        // An explicit request (the component mounted again, or its camera changed) revives a
+        // disposed delegate; the timers below never do.
+        this.disposed = false;
+        this.send();
+    }
+
+    private send(): void {
+        if (this.disposed) return;
+        if (this.unanswered >= CameraAuthDelegate.MAX_UNANSWERED) {
+            // The gateway has not answered for a while (component gone there, or the session
+            // closed); stop asking rather than poll for ever.
+            this.clearTimer();
+            return;
+        }
+        this.unanswered++;
         try {
             this.fireEvent(EVENT_REQUEST, {});
         } catch {
@@ -95,12 +114,26 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
         this.retryMs = Math.min(this.retryMs * 2, 15000);
     }
 
+    /** The component is gone from the page: stop refreshing and retrying. */
+    dispose(): void {
+        this.disposed = true;
+        this.clearTimer();
+    }
+
+    private clearTimer(): void {
+        if (this.refreshTimer !== null) {
+            window.clearTimeout(this.refreshTimer);
+            this.refreshTimer = null;
+        }
+    }
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     handleEvent(eventName: string, eventObject: Record<string, any>): void {
         if (eventName !== EVENT_TOKEN || !eventObject) {
             return;
         }
         this.retryMs = 2000;
+        this.unanswered = 0;
         if (typeof eventObject.token === 'string') {
             this.holder.set({ token: eventObject.token, error: null });
             const ttlMs = typeof eventObject.ttlMs === 'number' ? eventObject.ttlMs : DEFAULT_TTL_MS;
@@ -113,10 +146,9 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
     }
 
     private schedule(ms: number): void {
-        if (this.refreshTimer !== null) {
-            window.clearTimeout(this.refreshTimer);
-        }
-        this.refreshTimer = window.setTimeout(() => this.requestToken(), ms);
+        this.clearTimer();
+        if (this.disposed) return;
+        this.refreshTimer = window.setTimeout(() => this.send(), ms);
     }
 }
 

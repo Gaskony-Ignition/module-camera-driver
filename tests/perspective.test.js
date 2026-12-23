@@ -23,6 +23,11 @@ async function open(name, { signIn = true } = {}) {
   const answered = [];
   page.on('request', (r) => { const v = r.headers()['x-camera-token']; if (v) tokens.push({ url: r.url(), token: v }); });
   page.on('response', (r) => answered.push(r.url()));
+  // Token requests the page sends to the gateway over the Perspective websocket.
+  const authRequests = [];
+  page.on('websocket', (ws) => ws.on('framesent', (f) => {
+    if (String(f.payload).includes('camera-auth-request')) authRequests.push(Date.now());
+  }));
   await page.goto(`${t.GW}/data/perspective/client/CameraTest/c/${name}`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
   if (signIn) {
@@ -33,7 +38,7 @@ async function open(name, { signIn = true } = {}) {
     await page.keyboard.press('Enter');
     await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
   }
-  return { ctx, page, tokens, answered };
+  return { ctx, page, tokens, answered, authRequests };
 }
 // The labels carry the view's custom values; find them by their meta name.
 async function out(page, name) {
@@ -190,10 +195,8 @@ test('PTZ pad: holding Pan right moves the camera, releasing stops it', async ()
 test('PTZ pad is not shown for a camera without PTZ, even with showPtzControls on', async () => {
   const { page, ctx, answered } = await open('noPtzCamera');
   await waitOut(page, 'Status', /^streaming$/, 90000);
-  // The viewer asks the device status whether the camera has PTZ; decide after that answer
-  // (and one more frame for React to render it).
-  await t.until(async () => answered.some((u) => u.includes(`/device/${CAM.noPtz}/status`)), 30000, 'the PTZ capability answer');
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  // The viewer marks data-ptz once it knows whether the camera has PTZ.
+  await page.locator('div[data-component="cam.display.camera-viewer"][data-ptz="false"]').waitFor({ timeout: 30000 });
   assert.strictEqual(await page.getByRole('button', { name: 'Pan right' }).count(), 0);
   await ctx.close();
 });
@@ -230,5 +233,19 @@ test('Camera Grid: both cells stream, each cell saves its own snapshot', async (
   await t.until(async () => (await page.locator('div[data-component="cam.display.camera-grid"] img[style*="block"]').count()) === 2, 90000, 'two cells streaming');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save snapshot' }).first().click()]);
   assert.match(dl.suggestedFilename(), new RegExp(`^${CAM.ptz}_.*\\.jpg$`));
+  await ctx.close();
+});
+
+test('a camera component that has left the page stops asking for tokens', async () => {
+  const { page, ctx, authRequests } = await open('viewer');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  assert.ok(authRequests.length >= 1, 'no token request seen on the websocket (the check would prove nothing)');
+  await page.getByRole('button', { name: 'Leave page' }).click();
+  await page.getByText('No camera here').waitFor({ timeout: 30000 });
+  const left = Date.now() + 1000; // a request already on its way may still go out
+  // Long enough to pass the refresh a token schedules at 80 % of its 120 s life.
+  await page.waitForTimeout(110000);
+  const after = authRequests.filter((ts) => ts > left);
+  assert.strictEqual(after.length, 0, `${after.length} token request(s) after the viewer left the page`);
   await ctx.close();
 });

@@ -24,6 +24,8 @@ function viewerView(props) {
       children: [
         button('SignIn', 'Sign in', 'system.perspective.login()'),
         button('SignOut', 'Sign out', 'system.perspective.logout()'),
+        // Leaves the camera page inside the same session (the client stays loaded).
+        button('Leave', 'Leave page', "system.perspective.navigate('/c/empty')"),
         label('Status', 'view.custom.status'),
         label('Error', 'view.custom.error'),
         label('Transport', 'view.custom.transport'),
@@ -83,6 +85,9 @@ const cases = {
   noOverlay: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showOverlay: false, showSaveButton: true }),
   noSave: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showSaveButton: false }),
   bad: viewerView({ deviceName: CAM.bad, mode: 'snapshot', snapshotInterval: 1000 }),
+  empty: { custom: {}, params: {}, props: { defaultSize: { height: 640, width: 1366 } },
+    root: { children: [{ meta: { name: 'Nothing' }, position: { basis: '22px', grow: 0, shrink: 0 }, props: { text: 'No camera here' }, type: 'ia.display.label' }],
+      meta: { name: 'root' }, props: { direction: 'column' }, type: 'ia.container.flex' } },
   grid: gridView({ columns: 2, rows: 1, cameras: [CAM.ptz, CAM.noPtz], mode: 'snapshot', snapshotInterval: 1000 }),
 };
 

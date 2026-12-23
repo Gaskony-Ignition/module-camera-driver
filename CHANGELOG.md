@@ -98,7 +98,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   off; the PTZ pad shows only for cameras with PTZ; PTZ failures are shown. Camera Grid cells
   get a Retry button.
 - Connection Browser: copy confirms (or says why it could not); camera groups can be renamed
-  and deleted.
+  and deleted; Manage Groups opens with the cursor in the group name field (it used to land on
+  the dialog's Close button).
+- Camera Viewer and Grid ask again for a token when no reply comes (after 2 s, doubling to
+  15 s, at most 8 times), so a request lost on a cold session no longer leaves the viewer at
+  "Connecting"; a component that leaves the page stops asking.
 - THIRD-PARTY-LICENSES.md and the licence texts (packed into the module), with the ffmpeg GPL
   source offer.
 - A real-gateway test suite (`node tests/run.js`): a Docker gateway with the module, simulated

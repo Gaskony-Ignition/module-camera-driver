@@ -104,6 +104,8 @@ export function useCameraStream(
 
 /** Asks the component's gateway delegate for a token for its current properties. */
 export function useTokenForProps(store: unknown, key: string) {
+    // When the component leaves the page, its delegate must stop asking the gateway.
+    useEffect(() => () => delegateOf(store)?.dispose(), [store]);
     useEffect(() => {
         const delegate = delegateOf(store);
         if (!delegate) return;
@@ -470,7 +472,8 @@ function CameraViewerComponent(props: CameraViewerProps) {
     );
 
     return (
-        <div {...emitProps}>
+        // data-ptz: whether the PTZ capability is known yet (tests and styling can wait on it).
+        <div {...emitProps} data-ptz={!showPtzControls ? 'off' : hasPtz === null ? 'unknown' : String(hasPtz)}>
             {/* Always render both video and img so refs are available for auto-mode fallback */}
             <video
                 ref={videoRef}

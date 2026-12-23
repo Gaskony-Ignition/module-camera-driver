@@ -39,6 +39,11 @@ test.before(async () => {
   }
   await openBrowser();
 });
+// A failed check must not leave a dialog open over the next ones.
+test.afterEach(async () => {
+  const cancel = page.locator('.grid-group-modal').getByRole('button', { name: 'Cancel', exact: true });
+  if (await cancel.count()) await cancel.click().catch(() => {});
+});
 test.after(async () => {
   for (const n of [PTZ, PLAIN]) await t.deleteDevice(page, n).catch(() => {});
   await t.closeBrowser();
