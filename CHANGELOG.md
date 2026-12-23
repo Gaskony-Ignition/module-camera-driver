@@ -102,6 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   viewer plays again or is pointed at another camera); the save button works with the overlay
   off; the PTZ pad shows only for cameras with PTZ; PTZ failures are shown. Camera Grid cells
   get a Retry button.
+- Camera Viewer: an output a view's binding wrote over (a binding that starts after the viewer
+  on a busy gateway puts the view's initial value into it) is put back; a binding on
+  `props.status` could otherwise show nothing until the viewer's status next changed.
 - Camera Viewer: a snapshot that cannot be saved (the gateway cannot be reached, or it refuses
   the request) says "Snapshot not saved: ..." over the picture; it used to fail without a word.
 - Connection Browser: copy confirms (or says why it could not); camera groups can be renamed
@@ -135,11 +138,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A camera that stopped answering after its device had started kept showing Running: the
   status was rechecked only while in error. It is now rechecked every 30 seconds whatever it
   shows (logged when it changes).
+- A refused user name or password is not retried: the device stops checking until it is saved
+  again, and its status ends "not checked again until the device is saved" (retrying every 30 s
+  could lock the camera account). The 30-second checks run on threads of their own, so slow
+  cameras cannot hold up a device being added or saved. docs/USAGE.md says what each check costs.
 - The OPC UA node `Status/ConnectionStatus` said "Connected" from start-up on, whatever the
   camera did afterwards; it now follows every recheck ("Connected" or "Error").
 - Deleting or disabling a camera left its stream, camera credentials in the source URL, in
   go2rtc until the gateway restarted: the module asked go2rtc to delete by `name`, which go2rtc
   answers 200 and ignores. It now deletes by `src`.
+- A camera deleted or disabled while it was still starting (Discovering, which with a slow or
+  unreachable camera can last tens of seconds) had its stream added to go2rtc, password
+  included, after the device had gone. The stream is now never added once the device has
+  stopped, and streams that belong to no running camera are removed whenever a camera starts
+  or stops.
 - The Connection Browser's Dedicated Page button was announced as "Open dedicated full-page
   view", not the "Dedicated Page" it shows (WCAG 2.5.3 Label in Name); its accessible name now
   starts with the visible text.

@@ -61,6 +61,7 @@ class CameraDeviceTest {
         // (which call .get() on them) can be exercised.
         setField("cachedStreamUris", new ConcurrentHashMap<String, String>());
         setField("cachedSnapshotUris", new ConcurrentHashMap<String, String>());
+        setField("streamLock", new Object());
     }
 
     private void setField(String fieldName, Object value) throws Exception {

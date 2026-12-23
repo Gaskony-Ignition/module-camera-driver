@@ -25,6 +25,10 @@ interface CameraViewerProps extends ComponentProps {
         objectFit: 'contain' | 'cover' | 'fill';
         showSaveButton: boolean;
         showPtzControls: boolean;
+        // The outputs as the property tree holds them now (see the re-assert effect).
+        statusOut?: string;
+        errorOut?: string;
+        transportOut?: string;
     };
 }
 
@@ -479,6 +483,22 @@ function CameraViewerComponent(props: CameraViewerProps) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status, error, activeMode]);
 
+    // A view's bidirectional bindings can start after the write above (a busy gateway) and put
+    // the view's initial values into the outputs. Put ours back whenever the tree disagrees; no
+    // events fire, as nothing changed in the viewer.
+    const { statusOut, errorOut, transportOut } = props.props;
+    useEffect(() => {
+        const store = props.store;
+        try {
+            if (statusOut !== undefined && statusOut !== status) store?.props?.write?.('status', status);
+            if (errorOut !== undefined && errorOut !== error) store?.props?.write?.('error', error);
+            if (transportOut !== undefined && transportOut !== (activeMode ?? '')) store?.props?.write?.('transport', activeMode ?? '');
+        } catch {
+            // Designer preview without a live store: nothing to write to.
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [statusOut, errorOut, transportOut, status, error, activeMode]);
+
     const saveButton = showSaveButton && deviceName && status === 'streaming' && (
         <button
             style={styles.saveBtn}
@@ -576,6 +596,9 @@ export class CameraViewerMeta implements ComponentMeta {
             objectFit: tree.readString('objectFit', 'contain') as 'contain' | 'cover' | 'fill',
             showSaveButton: tree.readBoolean('showSaveButton', true),
             showPtzControls: tree.readBoolean('showPtzControls', false),
+            statusOut: tree.readString('status', ''),
+            errorOut: tree.readString('error', ''),
+            transportOut: tree.readString('transport', ''),
         };
     }
 

@@ -87,6 +87,23 @@ test('a session that has not signed in gets no camera token, and the viewer says
   await ctx.close();
 });
 
+test('outputs overwritten by a late binding come back: props.status / props.error re-assert themselves', async () => {
+  // On a busy gateway a view's bidirectional bindings can start after the viewer has written its
+  // outputs, and write the view's initial (empty) values over them. The viewer must put its own
+  // values back, or a binding shows nothing until the next change (the first Perspective test
+  // used to time out this way now and then).
+  // Not signed in: the viewer's error ("Sign in to view cameras") never changes by itself, so
+  // nothing but the fix can bring the output back.
+  const { page, ctx } = await open('viewer', { signIn: false });
+  await waitOut(page, 'Status', /^error$/, 90000);
+  await page.getByRole('button', { name: 'Clear outputs' }).click();
+  // The same script marks LastEvent after clearing, so once it shows, the clear has landed.
+  await waitOut(page, 'LastEvent', /^cleared$/, 10000);
+  await waitOut(page, 'Status', /^error$/, 10000);
+  assert.notStrictEqual(await out(page, 'Error'), '', 'props.error was not put back');
+  await ctx.close();
+});
+
 test('signed in: the viewer streams, and props.status / props.transport report it', async () => {
   const { page, ctx } = await open('viewer');
   await waitOut(page, 'Status', /^streaming$/, 90000);

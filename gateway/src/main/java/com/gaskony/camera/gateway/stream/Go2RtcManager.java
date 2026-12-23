@@ -970,6 +970,26 @@ public class Go2RtcManager {
     }
 
     /**
+     * Removes every go2rtc stream whose name is not in {@code keep}. The list of streams is read
+     * before {@code keep} is asked for, so a device that registered and then added its stream
+     * meanwhile is in {@code keep}; one that has gone is removed. Returns the names removed.
+     */
+    public java.util.List<String> removeStreamsExcept(java.util.function.Supplier<java.util.Set<String>> keep) {
+        java.util.List<String> removed = new java.util.ArrayList<>();
+        if (!isAvailable()) {
+            return removed;
+        }
+        java.util.Set<String> present = getStreamsByName().keySet();
+        java.util.Set<String> wanted = keep.get();
+        for (String name : present) {
+            if (!wanted.contains(name) && removeStream(name)) {
+                removed.add(name);
+            }
+        }
+        return removed;
+    }
+
+    /**
      * Gracefully stops the go2rtc process.
      */
     public synchronized void stop() {
