@@ -1,7 +1,8 @@
 // The Designer suite: the real Ignition Designer (8.3, Swing) opened on a throwaway gateway with
 // this module installed. Every step is real X input (xdotool) into the Designer, and every check
-// reads the outcome where it lands: the Swing tree the Designer shows, and the view.json the
-// Designer saved on the gateway.
+// reads the outcome where it lands: the Swing tree the Designer shows, the view.json the
+// Designer saved on the gateway, and (the last check) the view streaming in a real Perspective
+// session in Chromium.
 //
 //   node tests/designer.js              # the unsigned build in build/ (./gradlew build)
 //   node tests/designer.js --release    # the one signed CameraDriver-*.modl in build/
@@ -18,15 +19,17 @@
 //     as a Java agent: it reports where each window, button, list item and tree row is on screen
 //     and what it says. It only reads; every click goes to the place it reports.
 //
-// The run makes one project, CameraDesigner, with one empty view, Designer/Test. A signed build
+// The run makes one project, CameraDesigner, with one empty view, Designer/Test (page /), and a
+// sign-in view (page /signin), plus a Camera device, TestPattern, reading a MediaMTX test
+// pattern over RTSP from a container beside the gateway on the rig's Docker. A signed build
 // is installed with `rig modl` (accepted as the gateway records an acceptance); an unsigned one
 // with -Dignition.allowunsignedmodules=true and the commissioning screen clicked through, as
 // tests/rig.js does locally.
 //
 // Environment: RIG_TOOL (default ~/Ignition-Work/tools/rig), DESIGNER_DRIVE (the skill's tool
-// folder), DESIGNER_CONTAINER, DZ_SHOTS=<dir> (screenshots after each check, and the README
-// picture docs/images/designer-perspective-palette.png is written from the last one when
-// DZ_README=1), DZ_KEEP=1 (leave the gateway and the Designer up, for working on a check),
+// folder), DESIGNER_CONTAINER, DZ_SHOTS=<dir> (screenshots after each check; with DZ_README=1
+// the deviceName check also writes the README picture docs/images/designer-perspective-palette.png),
+// DZ_KEEP=1 (leave the gateway and the Designer up, for working on a check),
 // DZ_RIG=<name> (run against a gateway a DZ_KEEP run left, skipping the install).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -45,6 +48,7 @@ const C = E.DESIGNER_CONTAINER || 'ignition-designer-web';
 const PROBE_PORT = 47998;
 const PROJECT = 'CameraDesigner';
 const VIEW = 'Designer/Test';
+const SIGNIN_VIEW = 'SignIn';
 const HOME = '/usr/local/bin/ignition';
 const VIEW_JSON = `${HOME}/data/projects/${PROJECT}/com.inductiveautomation.perspective/views/${VIEW}/view.json`;
 const VIEWER = 'cam.display.camera-viewer';
@@ -101,7 +105,49 @@ function writeProject(dir) {
   w(`${v}/view.json`, { custom: {}, params: {}, props: { defaultSize: { width: 800, height: 600 } },
     root: { meta: { name: 'root' }, props: { direction: 'column' }, type: 'ia.container.flex', children: [] } });
   w(`${v}/resource.json`, res(['view.json']));
+  // The session check signs in on its own page, then opens the view under test at /.
+  const script = (body) => ({ config: { script: `\t${body}\n` }, scope: 'G', type: 'script' });
+  const button = (name, text, body) => ({ events: { component: { onActionPerformed: script(body) } }, meta: { name },
+    position: { basis: '30px', grow: 0, shrink: 0 }, props: { text }, type: 'ia.input.button' });
+  w(`com.inductiveautomation.perspective/views/${SIGNIN_VIEW}/view.json`, { custom: {}, params: {}, props: {},
+    root: { meta: { name: 'root' }, props: { direction: 'column' }, type: 'ia.container.flex', children: [
+      button('SignIn', 'Sign in', 'system.perspective.login()'),
+      button('Open', 'Open the view', "system.perspective.navigate('/')")] } });
+  w(`com.inductiveautomation.perspective/views/${SIGNIN_VIEW}/resource.json`, res(['view.json']));
+  w('com.inductiveautomation.perspective/page-config/config.json',
+    { pages: { '/': { title: 'Test', viewPath: VIEW }, '/signin': { title: 'Sign in', viewPath: SIGNIN_VIEW } } });
+  w('com.inductiveautomation.perspective/page-config/resource.json', res(['config.json']));
+  // The fixture's project properties: identity provider default, as tests/fixture.js uses.
+  fs.mkdirSync(path.join(root, 'ignition', 'global-props'), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'fixture-data', 'global-props.data.bin'), path.join(root, 'ignition', 'global-props', 'data.bin'));
+  w('ignition/global-props/resource.json', res(['data.bin']));
   return root;
+}
+
+// A camera for the viewer to show: MediaMTX's ffmpeg test pattern over RTSP, on the win rig's
+// Docker beside the gateway, and a Camera device that reads it (RTSP only).
+const MTX_IMAGE = 'bluenviron/mediamtx:1.23.0-ffmpeg';
+const DEVICE = 'TestPattern';
+const mtx = () => `camdz-rtsp-${state.name}`;
+function startCamera() {
+  const feed = 'ffmpeg -re -f lavfi -i testsrc2=size=640x360:rate=15 -c:v libx264 -preset ultrafast -tune zerolatency -g 15 -pix_fmt yuv420p -f rtsp rtsp://localhost:8554/$MTX_PATH';
+  wdocker(['run', '-d', '--name', mtx(), '--label', 'camdz=1', '-e', 'MTX_RTMP=no', '-e', 'MTX_HLS=no', '-e', 'MTX_WEBRTC=no',
+    '-e', 'MTX_SRT=no', '-e', 'MTX_API=no', '-e', `MTX_PATHS_CAM1_RUNONDEMAND=${feed}`, '-e', 'MTX_PATHS_CAM1_RUNONDEMANDRESTART=yes', MTX_IMAGE]);
+  state.camera = true;
+  return wdocker(['inspect', mtx(), '--format', '{{.NetworkSettings.Networks.bridge.IPAddress}}']);
+}
+function writeDevice(dir, ip) {
+  const d = path.join(dir, DEVICE);
+  fs.mkdirSync(d);
+  fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify({
+    profile: { browsePath: '', type: 'com.gaskony.camera.Camera' },
+    settings: { general: { enabled: true }, connection: { ipAddress: ip, port: 80, timeout: 5, username: '' },
+      streams: { enableMjpeg: false, enableOnvif: false, enableRtsp: true, enableSnapshot: false },
+      advanced: { mjpegUrl: '', pollInterval: 2, rtspUrl: `rtsp://${ip}:8554/cam1`, snapshotUrl: '', sslValidationMode: 'STRICT', useHttps: false } },
+  }, null, 2));
+  fs.writeFileSync(path.join(d, 'resource.json'), JSON.stringify({ scope: 'A', description: '', version: 1, restricted: false,
+    overridable: true, files: ['config.json'], attributes: { enabled: true } }, null, 2));
+  return d;
 }
 
 async function setUpGateway() {
@@ -115,6 +161,13 @@ async function setUpGateway() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'camdz-'));
   try {
     const proj = writeProject(tmp);
+    const device = writeDevice(tmp, startCamera());
+    // The device is configuration, read when the gateway starts: put it in before the restart
+    // that installs the module.
+    const devDir = `${HOME}/data/config/resources/core/com.inductiveautomation.opcua/device`;
+    wdocker(['exec', gw(), 'mkdir', '-p', devDir]);
+    wdocker(['cp', device, `${gw()}:${devDir}/${DEVICE}`]);
+    wdocker(['exec', '-u', '0', gw(), 'sh', '-c', `chown -R "$(stat -c %u:%g ${HOME}/data)" ${devDir}`]);
     if (signed) {
       rig('modl', state.name, modl, '--project', proj);
     } else {
@@ -297,6 +350,7 @@ async function cleanup() {
   try { dk(['exec', '-u', 'abc', C, 'sh', '-c', 'pkill -f [B]ootstrapSwing; true']); } catch (_) { /* container already gone */ }
   if (state.startedDesigner) run('bash', [path.join(TOOL, 'down.sh')], { allowFail: true });
   if (state.ownRig) run(RIG, ['down', state.name], { allowFail: true });
+  if (state.camera) run('docker', ['rm', '-f', mtx()], { allowFail: true, env: { ...process.env, DOCKER_HOST: 'ssh://win-host' } });
 }
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { cleanup().finally(() => process.exit(130)); });
 
@@ -462,13 +516,57 @@ test('Property Editor: the viewer\'s objectFit and the grid\'s columns, saved', 
 
 test('Property Editor: a deviceName set in the Designer is saved as the view\'s own, with no error written into the view', async () => {
   await select('CameraViewer');
-  await edit('deviceName', 'Test Camera');
-  await sleep(3000);
+  await edit('deviceName', DEVICE);
+  // Long enough for the Designer's preview to ask for a token and write any refusal it got.
+  await sleep(8000);
   shot('device-name');
   await save();
-  const v = await waitFor(() => saved(VIEWER).props?.deviceName === 'Test Camera' && saved(VIEWER), 20000, 'deviceName in view.json');
-  // status and error are outputs the component writes at run time; a view saved from the Designer
-  // must not carry them, and the Designer's own preview must not refuse the camera it was given.
-  assert.equal(v.props.error, undefined, `the saved view carries an error: ${JSON.stringify(v.props)}`);
-  assert.equal(v.props.status, undefined, `the saved view carries a status: ${JSON.stringify(v.props)}`);
+  const v = await waitFor(() => saved(VIEWER).props?.deviceName === DEVICE && saved(VIEWER), 20000, 'deviceName in view.json');
+  // status and error are outputs the component writes at run time. A refused camera writes
+  // status "error" and "This camera was changed from the browser ..." into the preview, and the
+  // Designer saves them into the view.
+  assert.ok(!v.props.error, `the saved view carries an error: ${JSON.stringify(v.props)}`);
+  assert.notEqual(v.props.status, 'error', `the saved view carries status error: ${JSON.stringify(v.props)}`);
+  // The README picture: the palette open beside the view with both components on it.
+  if (E.DZ_SHOTS && E.DZ_README) {
+    await openPalette();
+    await sleep(3000);
+    fs.copyFileSync(shot('readme'), path.join(REPO, 'docs', 'images', 'designer-perspective-palette.png'));
+  }
+});
+
+test('Session: the view saved from the Designer shows its camera in a signed-in session', async () => {
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1366, height: 640 } });
+    const tokens = [];
+    page.on('request', (r) => { if (r.headers()['x-camera-token']) tokens.push(r.url()); });
+    const t0 = Date.now();
+    const step = (what) => console.log(`# session: ${what} at ${Math.round((Date.now() - t0) / 1000)} s`);
+    await page.goto(`${state.url}/data/perspective/client/${PROJECT}/signin`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Sign in' }).click({ timeout: 60000 })
+      .catch(async (e) => assert.fail(`no Sign in button at ${page.url()}: ${(await page.locator('body').innerText().catch(() => '')).slice(0, 300)} (${e.message.split('\n')[0]})`));
+    step('sign-in form');
+    await page.locator('input[name=username]').fill('admin');
+    await page.keyboard.press('Enter');
+    await page.locator('input[name=password]').fill(state.pass);
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Open the view' }).click({ timeout: 60000 });
+    step('signed in, view opened');
+    const viewer = page.locator(`[data-component="${VIEWER}"]`);
+    // The overlay names the camera only while it is streaming; a refusal shows an alert instead.
+    await viewer.getByText(DEVICE, { exact: true }).waitFor({ timeout: 120000 })
+      .catch(async () => assert.fail(`the viewer never streamed ${DEVICE}: ${await viewer.innerText().catch(() => '')}`));
+    step('streaming');
+    const playing = await viewer.evaluate((el) => {
+      const v = el.querySelector('video');
+      const i = el.querySelector('img');
+      return (v && v.style.display !== 'none' && v.videoWidth > 0) || (i && i.style.display !== 'none' && i.naturalWidth > 0);
+    });
+    assert.ok(playing, 'the viewer says streaming but shows no picture');
+    assert.equal(await viewer.getByRole('alert').count(), 0, 'the viewer shows an alert');
+    assert.ok(tokens.some((u) => u.includes(DEVICE)), `no request for ${DEVICE} carried a camera token: ${JSON.stringify(tokens)}`);
+    if (E.DZ_SHOTS) await page.screenshot({ path: path.join(E.DZ_SHOTS, 'session.png') });
+  } finally { await browser.close(); }
 });

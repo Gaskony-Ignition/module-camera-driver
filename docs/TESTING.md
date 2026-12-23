@@ -86,6 +86,26 @@ with Ignition's own classes (compile it against the gateway SDK jars).
 
 The suites and the command for each are in [Suites](#suites) below.
 
+### Designer suite (the real Designer)
+
+```bash
+./gradlew build
+node tests/designer.js              # the unsigned build in build/
+node tests/designer.js --release    # the one signed CameraDriver-*.modl in build/
+```
+
+`tests/designer.js` opens the real Ignition 8.3 Designer (the Swing application, in the
+`ignition-designer-web` container of the designer-drive tool) on a throwaway gateway on the `win`
+test rig, with the module installed, a MediaMTX test pattern beside it and a Camera device
+(`TestPattern`, RTSP only) reading it. Every step is X input into the Designer: it opens the
+palette, drags both components onto a view, types properties into the Property Editor and saves.
+Each check reads the saved `view.json` on the gateway; the last one signs in to a real
+Perspective session (Playwright) and waits for the viewer to stream `TestPattern`. The rig, the
+MediaMTX container and the Designer container (if the run started it) are removed at the end,
+pass or fail. It stops at once if the Designer container is already running, so it never closes
+someone else's Designer. `DZ_SHOTS=<dir>` saves a screenshot after each check; with
+`DZ_README=1` as well it writes `docs/images/designer-perspective-palette.png`.
+
 ### README screenshots
 
 The three web pictures in `docs/images` (`camera-devices-list.png`, `gateway-live-view-grid.png`,
@@ -94,7 +114,7 @@ and only synthetic cameras: `KEEP_RIG=1 node tests/run.js listeners`, then
 `node scripts/capture-readme-screenshots.js`. It creates four devices on the rig's two test
 patterns, adds a showcase view to the CameraTest project, captures a 1366 x 768 window at 2x
 (the unlicensed gateway's trial banner hidden) and removes the devices again.
-`designer-perspective-palette.png` needs a real Designer and is captured by hand.
+`designer-perspective-palette.png` comes from the Designer suite: `DZ_SHOTS=<dir> DZ_README=1 node tests/designer.js`.
 
 ## Action inventory
 
@@ -174,7 +194,10 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | `objectFit` prop | Perspective | `tests/perspective.test.js` "objectFit: the picture is scaled as the property says (cover here, contain by default)" | perspective |
 | Camera Grid: cells stream; a cell's save button | Perspective | `tests/perspective.test.js` "Camera Grid: both cells stream, each cell saves its own snapshot" | perspective |
 | Camera Grid `columns`, `rows`, `gap`, `showOverlays` | Perspective | `tests/perspective.test.js` "Camera Grid: columns, rows and gap lay the cells out; showOverlays false hides the names" | perspective |
-| Designer: dragging the components from the palette, property editing in the Designer | Designer | uncovered: the Designer is a Swing application this suite cannot drive (the components' properties are covered through the Perspective rows above) |  |
+| Designer: Camera Viewer and Camera Grid in the Perspective component palette, under Camera Driver | Designer | `tests/designer.js` "Palette: the Camera Driver group lists Camera Viewer and Camera Grid" | designer |
+| Designer: drag Camera Viewer and Camera Grid from the palette onto a view and save | Designer | `tests/designer.js` "Palette: Camera Viewer dragged onto the view and saved lands in view.json", "Palette: Camera Grid dragged ..." | designer |
+| Designer: Property Editor edits saved (viewer `objectFit`, grid `columns`) | Designer | `tests/designer.js` "Property Editor: the viewer's objectFit and the grid's columns, saved" | designer |
+| Designer: `deviceName` set in the Property Editor is saved with no error in the view, and a session shows that camera | Designer | `tests/designer.js` "Property Editor: a deviceName set in the Designer is saved as the view's own, ...", "Session: the view saved from the Designer shows its camera in a signed-in session"; unit: CameraComponentDelegateTest | designer |
 | Sidebar: each view; last view remembered | Connection Browser | `tests/connection-browser.test.js` "Sidebar: each view opens; the last view is remembered after a reload" | connection-browser |
 | Sidebar collapse/expand (button, Ctrl+B) | Connection Browser | `tests/connection-browser.test.js` "Sidebar: collapse and expand with the button and with Ctrl+B" | connection-browser |
 | Dashboard: Refresh Devices, View Cameras, Open Live View | Connection Browser | `tests/connection-browser.test.js` "Dashboard: Refresh Devices counts the cameras; ..." | connection-browser |
@@ -219,4 +242,5 @@ leave out `--release` and use the unsigned build).
 | perspective | `node tests/run.js --release perspective` |
 | connection-browser | `node tests/run.js --release connection-browser` |
 | opc | `node tests/run.js --release opc` |
+| designer | `node tests/designer.js --release` |
 
