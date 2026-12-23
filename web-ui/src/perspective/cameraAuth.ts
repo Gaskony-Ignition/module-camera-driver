@@ -72,18 +72,27 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
     readonly holder = new TokenHolder();
     private refreshTimer: number | null = null;
 
+    /** Delay before asking again when no reply has come; doubles to at most 15 s. */
+    private retryMs = 2000;
+
     constructor(componentStore: ComponentStore) {
         super(componentStore);
         this.requestToken();
     }
 
-    /** Asks the gateway for a token for the component's current properties. */
+    /**
+     * Asks the gateway for a token for the component's current properties, and keeps asking
+     * until a reply comes: on a cold session the first request (and the gateway's own push at
+     * startup) can be lost, and without a retry the viewer stayed at "Connecting" for good.
+     */
     requestToken(): void {
         try {
             this.fireEvent(EVENT_REQUEST, {});
         } catch {
-            // The gateway delegate may not be ready yet; its proactive onStartup push covers this.
+            // The gateway delegate may not be ready yet; the retry below asks again.
         }
+        this.schedule(this.retryMs);
+        this.retryMs = Math.min(this.retryMs * 2, 15000);
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -91,6 +100,7 @@ export class CameraAuthDelegate extends ComponentStoreDelegate {
         if (eventName !== EVENT_TOKEN || !eventObject) {
             return;
         }
+        this.retryMs = 2000;
         if (typeof eventObject.token === 'string') {
             this.holder.set({ token: eventObject.token, error: null });
             const ttlMs = typeof eventObject.ttlMs === 'number' ? eventObject.ttlMs : DEFAULT_TTL_MS;

@@ -106,9 +106,9 @@ test('Cameras: Copy URI says it copied, and the copied URI carries no password',
 
 test('Cameras: Snapshot opens a JPEG in a new tab', async () => {
   const [popup] = await Promise.all([page.waitForEvent('popup'), card(PTZ).getByRole('button', { name: /Snapshot/ }).first().click()]);
-  const resp = await popup.waitForResponse((r) => r.url().includes('/snapshot'), { timeout: 30000 }).catch(() => null);
-  const type = resp ? resp.headers()['content-type'] : await popup.evaluate(() => document.contentType);
-  assert.match(type, /image\/jpeg/);
+  // The tab navigates straight to the snapshot; once loaded, its document is the image.
+  await popup.waitForLoadState('load');
+  assert.match(await popup.evaluate(() => document.contentType), /image\/jpeg/);
   await popup.close();
 });
 
@@ -135,7 +135,8 @@ test('Cameras: Stream plays inline, the PTZ pad moves the camera, Stop ends it',
 test('Cameras: a camera without PTZ gets no PTZ pad', async () => {
   await card(PLAIN).getByRole('button', { name: /^Stream$/ }).first().click();
   await page.locator('.inline-stream-wrapper').waitFor();
-  await page.waitForTimeout(1500);
+  // The pad's presence comes from the device list already on screen (hasPTZ), so it is decided
+  // in the same render as the inline stream; the PTZ camera's card proves the pad would show.
   assert.strictEqual(await page.getByRole('button', { name: 'Pan right' }).count(), 0);
   await page.locator('.inline-stream-wrapper').getByRole('button', { name: 'Stop', exact: true }).click();
 });
@@ -158,8 +159,8 @@ test('Live View: cell select, Play, Snapshot; Stream All and Stop All', async ()
   await page.getByRole('button', { name: 'Stop stream' }).first().waitFor({ timeout: 30000 });
   // A cell's snapshot opens the JPEG in a new tab.
   const [shot] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Capture snapshot' }).first().click()]);
-  const resp = await shot.waitForResponse((r) => r.url().includes('/snapshot'), { timeout: 30000 }).catch(() => null);
-  assert.match(resp ? resp.headers()['content-type'] : await shot.evaluate(() => document.contentType), /image\/jpeg/);
+  await shot.waitForLoadState('load');
+  assert.match(await shot.evaluate(() => document.contentType), /image\/jpeg/);
   await shot.close();
   await page.getByRole('button', { name: 'Stop All' }).click();
   await t.until(async () => (await page.getByRole('button', { name: 'Stop stream' }).count()) === 0, 10000, 'all stopped');
@@ -170,9 +171,12 @@ test('Live View: cell select, Play, Snapshot; Stream All and Stop All', async ()
 
 test('Live View: Manage Groups creates (button and Enter), renames and deletes a group', async () => {
   await page.getByRole('button', { name: 'Manage Groups' }).click();
-  await page.getByLabel('New group name').fill('Lobby');
+  // Typing straight after opening goes into the name field (focus used to land on Close).
+  await t.until(async () => page.evaluate(() => document.activeElement && document.activeElement.id === 'grid-group-name-input'), 5000, 'focus in the name field');
+  await page.keyboard.type('Lobby');
+  assert.strictEqual(await page.getByLabel('New group name').inputValue(), 'Lobby');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await t.until(async () => (await page.getByTitle('Camera group').inputValue()) !== 'default', 5000, 'switched to the new group');
+  await t.until(async () => (await page.getByTitle('Camera group').inputValue()) !== '__default__', 5000, 'switched to the new group');
   assert.ok((await page.getByTitle('Camera group').locator('option').allInnerTexts()).includes('Lobby'));
   await page.getByRole('button', { name: 'Manage Groups' }).click();
   await page.getByLabel('New group name').fill('Yard');

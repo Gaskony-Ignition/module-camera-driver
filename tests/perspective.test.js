@@ -20,7 +20,9 @@ async function open(name, { signIn = true } = {}) {
   const ctx = await b.newContext({ viewport: t.VIEWPORT, acceptDownloads: true });
   const page = await ctx.newPage();
   const tokens = [];
+  const answered = [];
   page.on('request', (r) => { const v = r.headers()['x-camera-token']; if (v) tokens.push({ url: r.url(), token: v }); });
+  page.on('response', (r) => answered.push(r.url()));
   await page.goto(`${t.GW}/data/perspective/client/CameraTest/c/${name}`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
   if (signIn) {
@@ -31,7 +33,7 @@ async function open(name, { signIn = true } = {}) {
     await page.keyboard.press('Enter');
     await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
   }
-  return { ctx, page, tokens };
+  return { ctx, page, tokens, answered };
 }
 // The labels carry the view's custom values; find them by their meta name.
 async function out(page, name) {
@@ -186,9 +188,12 @@ test('PTZ pad: holding Pan right moves the camera, releasing stops it', async ()
 });
 
 test('PTZ pad is not shown for a camera without PTZ, even with showPtzControls on', async () => {
-  const { page, ctx } = await open('noPtzCamera');
+  const { page, ctx, answered } = await open('noPtzCamera');
   await waitOut(page, 'Status', /^streaming$/, 90000);
-  await page.waitForTimeout(2000);
+  // The viewer asks the device status whether the camera has PTZ; decide after that answer
+  // (and one more frame for React to render it).
+  await t.until(async () => answered.some((u) => u.includes(`/device/${CAM.noPtz}/status`)), 30000, 'the PTZ capability answer');
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   assert.strictEqual(await page.getByRole('button', { name: 'Pan right' }).count(), 0);
   await ctx.close();
 });

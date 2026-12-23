@@ -61,7 +61,12 @@ function Modal({
     const focusFirst = () => {
       const root = dialogRef.current
       if (!root) return
-      const first = root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
+      // A field marked data-autofocus, else the first form field, else the first focusable
+      // element: someone who opens a dialog and types should land in its field, not on the
+      // header's Close button.
+      const first = root.querySelector<HTMLElement>('[data-autofocus]')
+        ?? root.querySelector<HTMLElement>('input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled])')
+        ?? root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
       if (first) {
         first.focus()
       } else {

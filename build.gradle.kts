@@ -174,7 +174,9 @@ val verifyModulePackaging = tasks.register("verifyModulePackaging") {
             ?: throw GradleException("verifyModulePackaging: no .modl found in ${layout.buildDirectory.get()}")
 
         val entries = mutableListOf<String>()
+        var moduleXml = ""
         java.util.zip.ZipFile(modl).use { zip ->
+            zip.getEntry("module.xml")?.let { moduleXml = zip.getInputStream(it).readBytes().toString(Charsets.UTF_8) }
             zip.entries().asSequence().forEach { e ->
                 entries += e.name
                 // Binaries live inside gateway-<version>.jar, so look one level in.
@@ -187,6 +189,13 @@ val verifyModulePackaging = tasks.register("verifyModulePackaging") {
         }
 
         val problems = mutableListOf<String>()
+
+        // Every jar in the .modl must be one module.xml declares. An incremental build once
+        // left jars of dropped dependencies (gson, error_prone_annotations) in the package.
+        val declared = Regex("""<jar[^>]*>([^<]+)</jar>""").findAll(moduleXml).map { it.groupValues[1].trim() }.toSet()
+        if (declared.isEmpty()) problems += "module.xml declares no jars (or is missing)"
+        entries.filter { !it.contains("/") && it.endsWith(".jar") && it !in declared }
+            .forEach { problems += "jar in the .modl that module.xml does not declare: $it" }
 
         // Required: our own shipped HTTP stack.
         listOf("httpclient5-", "httpcore5-").forEach { prefix ->
