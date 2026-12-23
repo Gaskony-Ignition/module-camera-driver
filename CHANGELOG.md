@@ -138,6 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting or disabling a camera left its stream, camera credentials in the source URL, in
   go2rtc until the gateway restarted: the module asked go2rtc to delete by `name`, which go2rtc
   answers 200 and ignores. It now deletes by `src`.
+- A camera deleted or disabled while it was still starting (Discovering, which with a slow or
+  unreachable camera can last tens of seconds) had its stream added to go2rtc, password
+  included, after the device had gone. The stream is now never added once the device has
+  stopped, and streams that belong to no running camera are removed whenever a camera starts
+  or stops.
 - The Connection Browser's Dedicated Page button was announced as "Open dedicated full-page
   view", not the "Dedicated Page" it shows (WCAG 2.5.3 Label in Name); its accessible name now
   starts with the visible text.

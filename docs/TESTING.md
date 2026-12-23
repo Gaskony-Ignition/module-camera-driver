@@ -139,6 +139,8 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Edit SSL/TLS Validation Mode; the editor shows the saved choice | Device form | `tests/devices.test.js` "one TLS setting for every client: ..." | devices |
 | Delete a device | Device form | `tests/devices.test.js` every test's cleanup (waits until the row has left the device list) | devices |
 | Enabled off: device stops and its go2rtc stream is removed; on again | Device form | `tests/devices.test.js` "Enabled off: the device stops serving and its go2rtc stream is removed; on again brings both back" | devices |
+| Delete, or disable then delete, a device while it is still starting: no go2rtc stream or go2rtc.yaml entry left | Device form | `tests/devices.test.js` "deleted while still starting: ...", "disabled while still starting, then deleted: ..." | devices |
+| A go2rtc stream no running camera owns is removed (a device deleted while disabled has no shutdown) | Device form | `tests/devices.test.js` "a go2rtc stream no running camera owns is removed when a camera starts" | devices |
 | RTSP toggle and RTSP URL Override | Device form | `tests/devices.test.js` "a password with @ : / # works for RTSP ..." | devices |
 | Snapshot toggle and URL Override | Device form | `tests/devices.test.js` "one TLS setting ..." (HTTPS snapshot URL) | devices |
 | MJPEG toggle and MJPEG URL; no guessing without a URL | Device form | `tests/devices.test.js` "Test connection route ..." (MJPEG), "MJPEG is never guessed ..." | devices |
@@ -148,7 +150,7 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Connection Timeout | Device form | `tests/devices.test.js` "Connection Timeout bounds how long a check waits for a camera that does not answer" | devices |
 | Poll Interval | Device form | `tests/opc.test.js` "Poll Interval: the device polls the camera at the interval set (Status/LastUpdate)" | opc |
 | A camera that stops answering after it started: status Error with reason, Running when back | Device status | `tests/devices.test.js` "a camera that stops answering after it started shows Error with the reason, and Running when back" | devices |
-| A 3.x device saved under `com.onvif.driver.Camera` after the upgrade | Device form | `tests/devices.test.js` "a device saved by 3.x under com.onvif.driver.Camera: ..." | devices |
+| A 3.x device saved under `com.onvif.driver.Camera` after the upgrade | Device form | `tests/devices.test.js` "a device saved by 3.x under com.onvif.driver.Camera: ..." (not break-checked: what it checks is the gateway's own behaviour, which no change to the module can break) | devices |
 | Session not signed in: no token, viewer says "Sign in to view cameras" | Perspective | `tests/perspective.test.js` "a session that has not signed in gets no camera token, ..." | perspective |
 | Camera Viewer streams; `status`, `transport` outputs; `onStatusChange` fires | Perspective | `tests/perspective.test.js` "signed in: the viewer streams, ..." | perspective |
 | Token scoped to the component's camera, view routes only, no PTZ without `showPtzControls`, revoked with the component | Perspective | `tests/perspective.test.js` "the token is for this component's camera only" | perspective |

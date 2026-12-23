@@ -214,6 +214,62 @@ test('a camera that stops answering after it started shows Error with the reason
   await t.until(async () => (await status('GoneCam'))?.status === 'Running', 75000, 'Running when the camera is back');
 });
 
+// go2rtc.yaml as go2rtc keeps it (it writes the streams added through its API there): whether a
+// stream name appears. Only a count leaves the container; the file holds camera passwords.
+const yamlMentions = (name) => Number(t.inGateway(`grep -c -- ${JSON.stringify(name)} /usr/local/bin/ignition/data/camera-driver/go2rtc/go2rtc.yaml || true`).trim() || '0');
+
+// A device whose start-up is still probing a camera that does not answer: ONVIF on and an RTSP
+// URL Override, so the stream would be added once the probe gives up.
+async function stillDiscovering(name) {
+  await create(name, { rtsp: true, rtspUrl: `rtsp://${t.ENV.rtspIp}:8554/cam1`, onvif: true, snapshot: false, timeout: 5 });
+  const s = (await status(name))?.status || '';
+  assert.match(s, /^(Discovering|Connecting|Initializing)/, `${name} was not still starting (${s}): the test would prove nothing`);
+}
+// After the probe has given up (the camera answers again), the stream must never appear.
+async function neverAdded(name) {
+  for (let i = 0; i < 15; i++) {
+    assert.ok(!go2rtcStreams().includes(name), `go2rtc holds a stream for ${name}, which no longer runs`);
+    await t.sleep(2000);
+  }
+  assert.strictEqual(yamlMentions(name), 0, `go2rtc.yaml still names ${name}`);
+}
+
+test('deleted while still starting: no go2rtc stream (with its password) is left behind', async () => {
+  t.docker('pause', 'camdrv-cam');
+  try {
+    await stillDiscovering('RaceCam');
+    await t.deleteDevice(admin.page, 'RaceCam');
+  } finally {
+    t.docker('unpause', 'camdrv-cam');
+  }
+  await neverAdded('RaceCam');
+});
+
+test('disabled while still starting, then deleted: no go2rtc stream is left behind', async () => {
+  t.docker('pause', 'camdrv-cam');
+  try {
+    await stillDiscovering('RaceCam2');
+    await t.editDevice(admin.page, 'RaceCam2', { enabled: false });
+  } finally {
+    t.docker('unpause', 'camdrv-cam');
+  }
+  await neverAdded('RaceCam2');
+  await t.deleteDevice(admin.page, 'RaceCam2');
+  await neverAdded('RaceCam2');
+});
+
+test('a go2rtc stream no running camera owns is removed when a camera starts', async () => {
+  // As one left behind by an earlier version, or by a camera deleted while disabled.
+  const put = t.inGateway(String.raw`f=/usr/local/bin/ignition/data/camera-driver/go2rtc/go2rtc.yaml
+u=$(sed -n 's/^ *username: *//p' $f | head -1 | tr -d '"'); p=$(sed -n 's/^ *password: *//p' $f | head -1 | tr -d '"')
+a=$(printf '%s:%s' "$u" "$p" | base64 -w0)
+exec 3<>/dev/tcp/127.0.0.1/1984 && printf 'PUT /api/streams?name=OrphanCam&src=rtsp://127.0.0.1:1/x HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\n\r\n' "$a" >&3 && head -1 <&3`);
+  assert.match(put, / 200 /, 'go2rtc did not take the test stream');
+  assert.ok(go2rtcStreams().includes('OrphanCam'));
+  await create('ReconcileCam', { rtsp: false });
+  await t.until(async () => !go2rtcStreams().includes('OrphanCam'), 30000, 'the orphan stream removed');
+});
+
 test('a device saved by 3.x under com.onvif.driver.Camera: the gateway lists it as UNKNOWN and does not run it; Camera devices run', async () => {
   // tests/rig.js put LegacyCam on disk as an upgraded gateway has it (see CHANGELOG upgrade note).
   const res = await t.api(admin.ctx, 'GET', '/data/api/v1/resources/find/com.inductiveautomation.opcua/device/LegacyCam');

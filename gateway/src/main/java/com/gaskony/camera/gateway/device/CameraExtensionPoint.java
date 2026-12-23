@@ -59,6 +59,23 @@ public class CameraExtensionPoint extends DeviceExtensionPoint<CameraConfig> {
         }
     });
 
+    /**
+     * The every-30-s connection rechecks of running devices, and go2rtc stream clean-up. Kept off
+     * {@link #PROBE_EXECUTOR} so that, however many cameras are rechecking, a device being added
+     * or saved never waits behind them to start. Bounded to 2 threads: a recheck waits at most
+     * one Connection Timeout per method, so slow cameras only delay other rechecks.
+     */
+    private static final ExecutorService RECHECK_EXECUTOR = Executors.newFixedThreadPool(2, new ThreadFactory() {
+        private final AtomicInteger counter = new AtomicInteger(0);
+
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "camera-recheck-" + counter.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
     private volatile Go2RtcManager go2RtcManager;
 
     public CameraExtensionPoint() {
@@ -175,5 +192,32 @@ public class CameraExtensionPoint extends DeviceExtensionPoint<CameraConfig> {
      */
     public static ExecutorService getProbeExecutor() {
         return PROBE_EXECUTOR;
+    }
+
+    /** The executor for rechecks of running devices (see {@link #RECHECK_EXECUTOR}). */
+    public static ExecutorService getRecheckExecutor() {
+        return RECHECK_EXECUTOR;
+    }
+
+    /**
+     * Removes go2rtc streams that belong to no running Camera device (a device deleted while it
+     * was disabled gets no shutdown of its own). Runs on the recheck executor.
+     */
+    public static void reconcileGo2RtcStreams(Go2RtcManager manager) {
+        if (manager == null) {
+            return;
+        }
+        RECHECK_EXECUTOR.execute(() -> {
+            try {
+                java.util.List<String> removed = manager.removeStreamsExcept(() -> REGISTRY.getAll().keySet());
+                if (!removed.isEmpty()) {
+                    org.slf4j.LoggerFactory.getLogger(CameraExtensionPoint.class)
+                        .info("Removed go2rtc streams of cameras that no longer run: {}", removed);
+                }
+            } catch (Exception e) {
+                org.slf4j.LoggerFactory.getLogger(CameraExtensionPoint.class)
+                    .debug("go2rtc stream clean-up failed: {}", e.getMessage());
+            }
+        });
     }
 }
