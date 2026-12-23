@@ -28,6 +28,8 @@ function docker(...a) {
 const inGateway = (script) => docker('exec', ENV.container, 'bash', '-c', script);
 // Runs Python inside a throwaway container on the rig network: a host elsewhere on the LAN.
 const fromLan = (py) => docker('run', '--rm', '--network', ENV.network, ENV.pyImage, 'python3', '-I', '-c', py);
+// The same from the one address the gateway trusts as a reverse proxy (and the test zone covers).
+const fromProxy = (py) => docker('run', '--rm', '--network', ENV.network, '--ip', ENV.proxyIp, ENV.pyImage, 'python3', '-I', '-c', py);
 
 // ---- browser and session ---------------------------------------------------------------------
 let browser;
@@ -195,7 +197,7 @@ const camReset = (ip) => fetch(camUrl(ip) + '/_reset', { method: 'POST' });
 const camConfig = (ip, cfg) => fetch(camUrl(ip) + '/_config', { method: 'POST', body: JSON.stringify(cfg) });
 
 module.exports = {
-  ENV, GW, VIEWPORT, sleep, until, docker, inGateway, fromLan, getBrowser, closeBrowser, login, api, anon,
+  ENV, GW, VIEWPORT, sleep, until, docker, inGateway, fromLan, fromProxy, getBrowser, closeBrowser, login, api, anon,
   DEFAULTS, fillForm, setCheckbox, fillText, openDevices, createDevice, editDevice, deleteDevice, chooseTls, listedStatus, shownTls,
   camUrl, camLog, camReset, camConfig,
 };

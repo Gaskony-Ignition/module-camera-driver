@@ -32,6 +32,10 @@ const MTX_IMAGE = 'bluenviron/mediamtx:1.23.0-ffmpeg';
 const OPENSSL_IMAGE = 'alpine/openssl:3.5.10';
 const HOME = '/usr/local/bin/ignition';
 const NET = 'camdrv-e2e';
+// A fixed subnet, so one helper container can have a known address: the gateway is told to
+// trust it as a reverse proxy (camera.driver.trustedProxies), and a test security zone covers it.
+const SUBNET = '10.213.77.0/24';
+const PROXY_IP = '10.213.77.250';
 const GW_NAME = 'camdrv-gateway';
 
 function sh(cmd, args, opts = {}) {
@@ -196,13 +200,14 @@ async function withRig(fn) {
   if (process.env.CAMDRV_MODL !== undefined && !signed) throw new Error(`CAMDRV_MODL is not signed (no signatures.properties / certificates.p7b): ${modl}`);
   console.log(`module under test: ${modl} (${signed ? 'signed' : 'unsigned'})`);
   removeAll();
-  docker('network', 'create', NET);
+  docker('network', 'create', '--subnet', SUBNET, NET);
   try {
     const ips = startCameras(cam);
     docker('run', '-d', '--name', GW_NAME, '--network', NET, '-p', `${port}:8088`, '-m', '3g',
       '-e', 'ACCEPT_IGNITION_EULA=Y', '-e', 'GATEWAY_ADMIN_USERNAME=admin', '-e', `GATEWAY_ADMIN_PASSWORD=${password}`,
       '-e', 'IGNITION_EDITION=standard', '-e', 'TZ=UTC',
-      IMAGE, '-n', 'camdrv', '-m', '2048', ...(signed ? [] : ['--', '-Dignition.allowunsignedmodules=true']));
+      IMAGE, '-n', 'camdrv', '-m', '2048', '--', ...(signed ? [] : ['-Dignition.allowunsignedmodules=true']),
+      `-Dcamera.driver.trustedProxies=${PROXY_IP}`);
     await until(url, (s) => s.state === 'RUNNING', 'RUNNING after first start');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'camdrv-e2e-'));
     docker('cp', `${GW_NAME}:${HOME}/data/modules.json`, path.join(tmp, 'modules.json'));
@@ -225,10 +230,25 @@ async function withRig(fn) {
     }
     fs.writeFileSync(path.join(tmp, 'modules.json'), JSON.stringify(mj, null, 2));
     docker('cp', path.join(tmp, 'modules.json'), `${GW_NAME}:${HOME}/data/modules.json`);
+    // A device saved by a 3.x module under the device type 4.0.0 removed (com.onvif.driver.Camera),
+    // as an upgraded gateway has it on disk; devices.test.js checks what the gateway makes of it.
+    // (The gateway's own API refuses to create one: the type no longer exists.)
+    const legacy = path.join(tmp, 'LegacyCam');
+    fs.mkdirSync(legacy);
+    fs.writeFileSync(path.join(legacy, 'config.json'), JSON.stringify({
+      profile: { browsePath: '', type: 'com.onvif.driver.Camera' },
+      settings: { general: { enabled: true }, connection: { ipAddress: ips.camIp, port: 80, timeout: 5, username: '' },
+        streams: { enableMjpeg: false, enableOnvif: true, enableRtsp: false, enableSnapshot: true },
+        advanced: { mjpegUrl: '', pollInterval: 2, rtspUrl: '', snapshotUrl: '', sslValidationMode: 'STRICT', useHttps: false } },
+    }, null, 2));
+    fs.writeFileSync(path.join(legacy, 'resource.json'), JSON.stringify({ scope: 'A', description: '', version: 1, restricted: false, overridable: true, files: ['config.json'], attributes: { enabled: true } }, null, 2));
+    const devDir = `${HOME}/data/config/resources/core/com.inductiveautomation.opcua/device`;
+    docker('exec', GW_NAME, 'mkdir', '-p', devDir);
+    docker('cp', legacy, `${GW_NAME}:${devDir}/LegacyCam`);
     // The Perspective test project (tests/fixture.js), built fresh for every rig.
     const fixture = require('./fixture').build(tmp);
     docker('cp', fixture, `${GW_NAME}:${HOME}/data/projects/CameraTest`);
-    docker('exec', '-u', '0', GW_NAME, 'chown', '-R', 'ignition:ignition', modDir, `${HOME}/data/modules.json`, `${HOME}/data/projects`);
+    docker('exec', '-u', '0', GW_NAME, 'chown', '-R', 'ignition:ignition', modDir, `${HOME}/data/modules.json`, `${HOME}/data/projects`, `${devDir}/LegacyCam`);
     fs.rmSync(tmp, { recursive: true, force: true });
     docker('restart', GW_NAME);
     if (signed) {
@@ -247,7 +267,7 @@ async function withRig(fn) {
       if (i === 59) throw new Error('the module never started: its routes still answer 404 (quarantined, faulted or not loaded)');
       await new Promise((r2) => setTimeout(r2, 2000));
     }
-    return await fn({ url, adminPassword: password, cam, ...ips, gatewayIp: ipOf(GW_NAME), container: GW_NAME, network: NET, pyImage: PY_IMAGE });
+    return await fn({ url, adminPassword: password, cam, ...ips, gatewayIp: ipOf(GW_NAME), proxyIp: PROXY_IP, container: GW_NAME, network: NET, pyImage: PY_IMAGE });
   } finally {
     if (!process.env.KEEP_RIG) removeAll();
   }

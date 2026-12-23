@@ -6,6 +6,18 @@ Replace `your-gateway:8088` with your gateway address. Who may call each route i
 
 ---
 
+## Device settings
+
+All fields belong to the single **Camera** device type.
+
+**General**: Device Name, Enabled
+
+**Connection**: IP Address, ONVIF Port, Username, Password, Connection Timeout
+
+**Streams** (connection methods): RTSP Stream, Snapshot, MJPEG Stream, ONVIF / PTZ
+
+**Advanced**: RTSP URL Override, Snapshot URL Override, MJPEG URL (MJPEG is never guessed), Use HTTPS, SSL/TLS Validation Mode (Strict or Insecure, for every request to the camera), Poll Interval (ONVIF only)
+
 ## Endpoint Reference
 
 ### GET /snapshot

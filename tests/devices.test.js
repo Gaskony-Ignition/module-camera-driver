@@ -96,10 +96,12 @@ test('a password with @ : / # works for RTSP (encoded into the URL go2rtc gets)'
 });
 
 test('MJPEG is never guessed: no URL entered, no MJPEG requests to the camera', async () => {
-  await t.camReset();
-  await create('NoGuessCam', { onvif: false, snapshot: false, rtsp: false, mjpeg: true, mjpegUrl: '' });
+  // The camera on the other address: no earlier test's device points at it, and every device
+  // rechecks its own camera every 30 s, so any request it sees here is this device's.
+  await t.camReset(t.ENV.otherIp);
+  await create('NoGuessCam', { ip: t.ENV.otherIp, onvif: false, snapshot: false, rtsp: false, mjpeg: true, mjpegUrl: '' });
   await settled('NoGuessCam');
-  const gets = (await t.camLog()).log.filter((e) => e.op === 'GET').map((e) => e.path);
+  const gets = (await t.camLog(t.ENV.otherIp)).log.filter((e) => e.op === 'GET').map((e) => e.path);
   assert.deepStrictEqual(gets, [], `the camera was probed: ${gets.join(', ')}`);
   const dev = (await t.api(admin.ctx, 'GET', `${D}/devices`)).json.devices.find((d) => d.name === 'NoGuessCam');
   assert.ok(!dev.mjpegUrl, 'an MJPEG URL appeared');
@@ -139,4 +141,94 @@ test('one TLS setting for every client: Strict refuses the self-signed camera, I
     return r && r.results.every((x) => x.ok) ? r.results : null;
   }, 60000, 'Insecure to accept the certificate');
   assert.deepStrictEqual(insecure.map((x) => x.method).sort(), ['ONVIF', 'Snapshot']);
+});
+
+// go2rtc's stream names, read through its API on the gateway host with the module's own
+// credentials (from go2rtc.yaml). Only the names leave the container: the stream sources carry
+// camera credentials and are never printed.
+function go2rtcStreams() {
+  const out = t.inGateway(String.raw`f=/usr/local/bin/ignition/data/camera-driver/go2rtc/go2rtc.yaml
+u=$(sed -n 's/^ *username: *//p' $f | head -1 | tr -d '"'); p=$(sed -n 's/^ *password: *//p' $f | head -1 | tr -d '"')
+a=$(printf '%s:%s' "$u" "$p" | base64 -w0)
+exec 3<>/dev/tcp/127.0.0.1/1984 && printf 'GET /api/streams HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\n\r\n' "$a" >&3 && cat <&3 | sed '1,/^\r$/d' | tr -d '\n' | grep -o '"[^"]*":{' | sed 's/":{$//; s/^"//' | sort -u`);
+  return out.split('\n').filter(Boolean);
+}
+
+test('Enabled off: the device stops serving and its go2rtc stream is removed; on again brings both back; Delete removes it', async () => {
+  await create('EnCam', { rtsp: true, rtspUrl: `rtsp://${t.ENV.rtspIp}:8554/cam1` });
+  await t.until(async () => (await status('EnCam'))?.status === 'Running', 90000, 'EnCam Running');
+  await t.until(async () => go2rtcStreams().includes('EnCam'), 30000, 'the go2rtc stream for EnCam');
+  assert.strictEqual((await t.api(admin.ctx, 'GET', `${D}/snapshot?device=EnCam`)).status, 200);
+  await t.editDevice(admin.page, 'EnCam', { enabled: false });
+  await t.until(async () => !go2rtcStreams().includes('EnCam'), 30000, 'the go2rtc stream removed');
+  await t.until(async () => (await t.api(admin.ctx, 'GET', `${D}/snapshot?device=EnCam`)).status !== 200, 30000, 'snapshots to stop');
+  assert.ok(!(await t.api(admin.ctx, 'GET', `${D}/devices`)).text.includes('"EnCam"'), 'a disabled device is still offered in /devices');
+  await t.editDevice(admin.page, 'EnCam', { enabled: true });
+  await t.until(async () => (await status('EnCam'))?.status === 'Running', 90000, 'EnCam Running again');
+  await t.until(async () => go2rtcStreams().includes('EnCam'), 30000, 'the go2rtc stream back');
+  // Deleting the device removes its stream too (the stream's source URL holds the credentials).
+  await t.deleteDevice(admin.page, 'EnCam');
+  await t.until(async () => !go2rtcStreams().includes('EnCam'), 30000, 'the go2rtc stream removed with the device');
+});
+
+test('Connection Timeout bounds how long a check waits for a camera that does not answer', async () => {
+  // A paused container keeps its address but answers nothing, so every connection attempt waits
+  // for the timeout. (An unrouted address fails at once here: Docker answers "unreachable".)
+  const timed = async (secs) => {
+    if (secs !== 2) await t.editDevice(admin.page, 'SlowCam', { timeout: secs });
+    const t0 = Date.now();
+    const r = (await t.api(admin.ctx, 'GET', `${D}/device/SlowCam/test`, { timeout: 120000 })).json;
+    const ms = Date.now() - t0;
+    assert.ok(r.results.every((x) => !x.ok), JSON.stringify(r.results));
+    return ms;
+  };
+  await create('SlowCam', { ip: t.ENV.otherIp, rtsp: false, timeout: 2 });
+  await t.until(async () => (await status('SlowCam'))?.status === 'Running', 90000, 'SlowCam Running');
+  t.docker('pause', 'camdrv-other');
+  let short; let long;
+  try {
+    short = await timed(2);
+    long = await timed(8);
+  } finally {
+    t.docker('unpause', 'camdrv-other');
+  }
+  assert.ok(short >= 2000, `with a 2 s timeout the check gave up after ${short} ms (it did not wait at all)`);
+  assert.ok(long >= 8000, `with an 8 s timeout the check gave up after ${long} ms`);
+  // A check can take more than one attempt (4 s for 2 s here), but none waits past the setting.
+  assert.ok(short < 7000, `with a 2 s timeout the check took ${short} ms (8 s took ${long} ms)`);
+  await t.until(async () => (await status('SlowCam'))?.status === 'Running', 90000, 'SlowCam Running again');
+});
+
+test('a camera that stops answering after it started shows Error with the reason, and Running when back', async () => {
+  // The camera on the other address, so the cameras the other tests use carry on.
+  await create('GoneCam', { ip: t.ENV.otherIp, rtsp: false, timeout: 2 });
+  await t.until(async () => (await status('GoneCam'))?.status === 'Running', 90000, 'GoneCam Running');
+  t.docker('pause', 'camdrv-other');
+  try {
+    // Rechecked every 30 s whatever the status (it used to be only while in error).
+    const s = await t.until(async () => { const x = await status('GoneCam'); return /^Error/.test(x?.status || '') ? x : null; }, 75000, 'Error after the camera went away');
+    assert.match(s.status, /no answer|timed out|timeout|connect/i, s.status);
+  } finally {
+    t.docker('unpause', 'camdrv-other');
+  }
+  await t.until(async () => (await status('GoneCam'))?.status === 'Running', 75000, 'Running when the camera is back');
+});
+
+test('a device saved by 3.x under com.onvif.driver.Camera: the gateway lists it as UNKNOWN and does not run it; Camera devices run', async () => {
+  // tests/rig.js put LegacyCam on disk as an upgraded gateway has it (see CHANGELOG upgrade note).
+  const res = await t.api(admin.ctx, 'GET', '/data/api/v1/resources/find/com.inductiveautomation.opcua/device/LegacyCam');
+  assert.strictEqual(res.status, 200, 'the 3.x device is gone from the configuration');
+  assert.strictEqual(res.json.name, 'LegacyCam');
+  // The module does not run it: no status, not in its device list.
+  assert.strictEqual((await t.api(admin.ctx, 'GET', `${D}/device/LegacyCam/status`)).status, 404);
+  assert.ok(!(await t.api(admin.ctx, 'GET', `${D}/devices`)).text.includes('LegacyCam'));
+  // The gateway still lists it, so the administrator can see what to recreate.
+  await t.openDevices(admin.page);
+  const row = admin.page.locator('div.ia-data-grid-row[data-row-id="LegacyCam"]');
+  await row.waitFor({ timeout: 30000 });
+  // Ignition shows a device whose type no module provides as UNKNOWN.
+  assert.match((await row.innerText()).replace(/\s+/g, ' '), /UNKNOWN/);
+  // ...and a Camera device beside it runs.
+  await create('NewCam', { rtsp: false });
+  await t.until(async () => (await status('NewCam'))?.status === 'Running', 90000, 'NewCam Running');
 });

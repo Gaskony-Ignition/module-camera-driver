@@ -137,6 +137,37 @@ test('Cameras: Stream plays inline, the PTZ pad moves the camera, Stop ends it',
   await inline.waitFor({ state: 'detached' });
 });
 
+test('Inline stream: Copy gateway URL and Copy direct URI copy the URLs shown, without credentials', async () => {
+  await view('Cameras');
+  await card(PTZ).getByRole('button', { name: /^Stream$/ }).first().click();
+  const inline = page.locator('.inline-stream-wrapper');
+  await inline.waitFor({ timeout: 30000 });
+  const shown = (tag) => inline.locator('.uri-row', { has: page.locator('.uri-label-tag', { hasText: tag }) }).locator('.uri-value').innerText();
+  // Clear the clipboard first, so a copy that did nothing cannot pass on an earlier value.
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await inline.getByTitle('Copy gateway URL').click();
+  await toast().getByText(/copied/i).last().waitFor({ timeout: 5000 });
+  const gw = await page.evaluate(() => navigator.clipboard.readText());
+  assert.strictEqual(gw, t.GW + (await shown('Gateway')));
+  // The copied gateway URL works for a signed-in user: it is the live stream, so read the
+  // status and type and hang up rather than wait for an endless body.
+  const cookie = (await admin.ctx.cookies(t.GW)).map((c) => `${c.name}=${c.value}`).join('; ');
+  const ac = new AbortController();
+  const r = await fetch(gw, { headers: { cookie }, signal: ac.signal });
+  ac.abort();
+  assert.strictEqual(r.status, 200, `the copied gateway URL answered ${r.status}`);
+  assert.match(r.headers.get('content-type') || '', /^video\/mp4/);
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await inline.getByTitle('Copy direct URI').click();
+  await t.until(async () => (await page.evaluate(() => navigator.clipboard.readText())) !== '', 5000, 'the direct URI copied');
+  const direct = await page.evaluate(() => navigator.clipboard.readText());
+  assert.strictEqual(direct, await shown('Direct'));
+  assert.ok(direct.includes(t.ENV.camIp), `not the camera's own URI: ${direct.replace(/:[^:@/]*@/, ':***@')}`);
+  assert.ok(!direct.includes('@'), `credentials in the copied URI: ${direct.replace(/:[^:@/]*@/, ':***@')}`);
+  await inline.getByRole('button', { name: 'Stop', exact: true }).click();
+  await inline.waitFor({ state: 'detached' });
+});
+
 test('Cameras: a camera without PTZ gets no PTZ pad', async () => {
   await card(PLAIN).getByRole('button', { name: /^Stream$/ }).first().click();
   await page.locator('.inline-stream-wrapper').waitFor();
@@ -174,6 +205,40 @@ test('Live View: cell select, Play, Snapshot; Stream All and Stop All', async ()
   await page.getByRole('button', { name: 'Stop All' }).click();
 });
 
+test('Live View: Snapshot All opens each assigned cell\'s JPEG; the events panel records the actions', async () => {
+  await view('Live View');
+  await blur();
+  await page.keyboard.press('2');
+  await t.until(async () => (await page.getByLabel('Select camera').count()) === 4, 5000, '4 cells');
+  for (let i = 0; i < 4; i++) await page.getByLabel('Select camera').nth(i).selectOption('');
+  await page.getByLabel('Select camera').nth(0).selectOption(PTZ);
+  await page.getByLabel('Select camera').nth(1).selectOption(PLAIN);
+  const tabs = [];
+  const onPage = (p) => tabs.push(p);
+  admin.ctx.on('page', onPage);
+  try {
+    await page.getByRole('button', { name: 'Snapshot All' }).click();
+    await t.until(async () => tabs.length >= 2, 15000, 'a tab per assigned cell');
+    await t.sleep(1000);
+    assert.strictEqual(tabs.length, 2, `${tabs.length} tabs for 2 assigned cells`);
+    const shot = [];
+    for (const tab of tabs) {
+      await tab.waitForLoadState('load');
+      assert.match(await tab.evaluate(() => document.contentType), /image\/jpeg/);
+      shot.push(new URL(tab.url()).searchParams.get('device'));
+      await tab.close();
+    }
+    assert.deepStrictEqual(shot.sort(), [PLAIN, PTZ].sort());
+  } finally {
+    admin.ctx.off('page', onPage);
+  }
+  // Newest first: Snapshot All, then the two assignments.
+  const events = await page.locator('.grid-event').allInnerTexts();
+  assert.match(events[0], /All\s*Snapshot All captured/);
+  assert.ok(events.some((e) => e.includes(PLAIN) && /assigned to cell 2/.test(e)), events.slice(0, 4).join(' | '));
+  assert.ok(events.some((e) => e.includes(PTZ) && /assigned to cell 1/.test(e)), events.slice(0, 4).join(' | '));
+});
+
 test('Live View: Manage Groups creates (button and Enter), renames and deletes a group', async () => {
   await page.getByRole('button', { name: 'Manage Groups' }).click();
   // Typing straight after opening goes into the name field (focus used to land on Close).
@@ -204,7 +269,7 @@ test('Live View: Manage Groups creates (button and Enter), renames and deletes a
   await page.getByTitle('Camera group').selectOption({ label: 'All Cameras' });
 });
 
-test('Diagnostics: the administrator sees this module\'s log; filter, pause and auto-scroll work', async () => {
+test('Diagnostics: the administrator sees this module\'s log; Refresh, pause and auto-scroll work', async () => {
   await view('Diagnostics');
   const log = page.getByRole('log', { name: 'Gateway log entries' });
   await t.until(async () => /gaskony|Camera/i.test(await log.innerText()), 30000, 'log lines');
@@ -218,8 +283,37 @@ test('Diagnostics: the administrator sees this module\'s log; filter, pause and 
   await page.getByTitle(/Auto-scroll disabled/).click();
 });
 
+test('Diagnostics: the level filter shows only that level', async () => {
+  // A camera nobody answers for logs a WARN line ("... is not reachable").
+  const dead = 'CbDeadCam';
+  await t.deleteDevice(page, dead);
+  await t.createDevice(page, dead, { ip: '192.0.2.1', timeout: 2 });
+  try {
+    await t.until(async () => /^Error/.test((await t.api(admin.ctx, 'GET', `${D}/device/${dead}/status`)).json?.status || ''), 60000, `${dead} in Error`);
+    await openBrowser();
+    await view('Diagnostics');
+    const log = page.getByRole('log', { name: 'Gateway log entries' });
+    const levels = () => log.locator('.diag-logs-entry__level').allInnerTexts();
+    const pill = (lv) => page.locator('.diag-logs-pill', { hasText: new RegExp(`^${lv}$`) });
+    await t.until(async () => (await log.innerText()).includes(`${dead} is not reachable`), 60000, 'the WARN line');
+    const all = await levels();
+    assert.ok(all.includes('WARN') && all.includes('INFO'), `need two levels to filter: ${[...new Set(all)].join(',')}`);
+    await pill('WARN').click();
+    await t.until(async () => { const l = await levels(); return l.length > 0 && l.every((x) => x === 'WARN'); }, 10000, 'WARN lines only');
+    assert.ok((await log.innerText()).includes(`${dead} is not reachable`));
+    await pill('INFO').click();
+    await t.until(async () => { const l = await levels(); return l.length > 0 && l.every((x) => x === 'INFO'); }, 10000, 'INFO lines only');
+    assert.ok(!(await log.innerText()).includes(`${dead} is not reachable`));
+    await pill('ALL').click();
+    await t.until(async () => new Set(await levels()).size >= 2, 10000, 'every level again');
+  } finally {
+    await t.deleteDevice(page, dead).catch(() => {});
+    await openBrowser();
+  }
+});
+
 test('Dedicated Page opens the stand-alone app in a new tab', async () => {
-  const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: /dedicated full-page view/i }).click()]);
+  const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: /^Dedicated Page/ }).click()]);
   await popup.waitForLoadState('domcontentloaded');
   assert.match(popup.url(), /standalone\.html/);
   // The stand-alone page holds the app in a frame.

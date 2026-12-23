@@ -96,3 +96,41 @@ test('OPC UA read: StreamInfo of a URL-only camera, with credentials removed fro
   const r = read(dev(URLCAM, 'StreamInfo', 'RtspUrl'));
   assert.match(r['StreamInfo/RtspUrl'].value, new RegExp(`^rtsp://${t.ENV.rtspIp.replace(/\./g, '\\.')}:8554/cam1$`));
 });
+
+test('Poll Interval: the device polls the camera at the interval set (Status/LastUpdate)', async () => {
+  // Status/LastUpdate is stamped by each poll; its successive values are the poll interval.
+  const interval = async (secs) => {
+    await t.editDevice(admin.page, CAM, { poll: secs });
+    await t.until(async () => (await t.api(admin.ctx, 'GET', `${D}/device/${CAM}/status`)).json?.status === 'Running', 90000, `${CAM} Running`);
+    const sample = await t.until(async () => {
+      try { return opc({ sample: { path: dev(CAM, 'Status', 'LastUpdate'), ms: secs * 4000, every: 200 } }).sample; } catch (e) { return null; }
+    }, 60000, 'Status/LastUpdate sampled');
+    const stamps = [...new Set(sample)].filter((v) => v > 0);
+    const gaps = stamps.slice(1).map((v, i) => v - stamps[i]).slice(1); // the first gap may straddle the restart
+    assert.ok(gaps.length >= 2, `too few polls seen at ${secs} s: ${stamps.length} stamps`);
+    return gaps;
+  };
+  try {
+    for (const secs of [1, 3]) {
+      const gaps = await interval(secs);
+      assert.ok(gaps.every((g) => Math.abs(g - secs * 1000) < 300), `polls at ${secs} s came ${gaps.join(', ')} ms apart`);
+    }
+  } finally {
+    await t.editDevice(admin.page, CAM, { poll: 2 });
+  }
+});
+
+
+test('OPC UA read: Status/ConnectionStatus turns Error when the camera stops answering, Connected when back', async () => {
+  const conn = () => { try { return read(dev(CAM, 'Status', 'ConnectionStatus'))['Status/ConnectionStatus'].value; } catch (e) { return null; } };
+  await t.until(async () => conn() === 'Connected', 60000, 'Connected to start with');
+  t.docker('pause', 'camdrv-cam');
+  try {
+    // The device rechecks the camera every 30 s.
+    await t.until(async () => conn() === 'Error', 90000, 'Status/ConnectionStatus Error');
+    assert.match((await t.api(admin.ctx, 'GET', `${D}/device/${CAM}/status`)).json.status, /^Error/);
+  } finally {
+    t.docker('unpause', 'camdrv-cam');
+  }
+  await t.until(async () => conn() === 'Connected', 90000, 'Status/ConnectionStatus Connected again');
+});

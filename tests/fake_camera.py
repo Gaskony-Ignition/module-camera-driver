@@ -16,6 +16,7 @@ Test controls (not part of the camera):
                  the raw Authorization header's scheme, the ContinuousMove Timeout if any)
   POST /_reset   clears the log and puts PTZ back to 0,0,0
   POST /_config  JSON {"snapshotHost": "1.2.3.4"} makes GetSnapshotUri point at another host
+                 {"ptzFault": true} answers ContinuousMove and Stop with a SOAP fault
 
   fake_camera.py PORT JPEG_FILE
 
@@ -91,6 +92,8 @@ def respond(op, req, host):
         return f"<trt:GetSnapshotUriResponse><trt:MediaUri><tt:Uri>{snap}</tt:Uri></trt:MediaUri></trt:GetSnapshotUriResponse>"
     if not PTZ:
         return None
+    if op in ("ContinuousMove", "Stop") and STATE.get("ptzFault"):
+        return None  # answered as a SOAP fault (HTTP 500), as a camera whose PTZ has failed
     if op == "ContinuousMove":
         m = re.search(r'PanTilt x="([-\d.eE]+)" y="([-\d.eE]+)"', req); z = re.search(r'Zoom x="([-\d.eE]+)"', req)
         with LOCK:
@@ -160,7 +163,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0); req = self.rfile.read(n).decode("utf-8", "replace")
         if self.path == "/_reset":
-            with LOCK: STATE.update(pan=0.0, tilt=0.0, zoom=0.0, moving=False, log=[], snapshotHost=None)
+            with LOCK: STATE.update(pan=0.0, tilt=0.0, zoom=0.0, moving=False, log=[], snapshotHost=None, ptzFault=False)
             return self.send(200, b"{}", "application/json")
         if self.path == "/_config":
             with LOCK: STATE.update(json.loads(req or "{}"))

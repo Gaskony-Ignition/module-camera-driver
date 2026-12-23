@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `com.onvif.driver.Camera`) must be recreated as a **Camera** device with the same settings
   (or, with the gateway stopped, have that `type` changed to `com.gaskony.camera.Camera`).
   Tag paths stay the same as long as the device name does.
+  After the upgrade, Connections > Devices lists such a device with the status UNKNOWN and it
+  does not run.
 - **Who may call the HTTP routes changed.** The gateway now checks every route with its own
   Read and Write permissions (Platform > Security). PTZ and the module log need Write
   (Administrator by default). Users who could use the Connection Browser before may need Read.
@@ -128,6 +130,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The MJPEG stream proxy sent no camera credentials.
 - Saving a snapshot from a live (WebRTC/MSE) viewer could be cancelled by the browser.
 - The Connection Browser's never-populated Address field is removed.
+- A camera that stopped answering after its device had started kept showing Running: the
+  status was rechecked only while in error. It is now rechecked every 30 seconds whatever it
+  shows (logged when it changes).
+- The OPC UA node `Status/ConnectionStatus` said "Connected" from start-up on, whatever the
+  camera did afterwards; it now follows every recheck ("Connected" or "Error").
+- Deleting or disabling a camera left its stream, camera credentials in the source URL, in
+  go2rtc until the gateway restarted: the module asked go2rtc to delete by `name`, which go2rtc
+  answers 200 and ignores. It now deletes by `src`.
+- The Connection Browser's Dedicated Page button was announced as "Open dedicated full-page
+  view", not the "Dedicated Page" it shows (WCAG 2.5.3 Label in Name); its accessible name now
+  starts with the visible text.
 
 ### Documentation
 

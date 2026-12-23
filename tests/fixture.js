@@ -93,10 +93,13 @@ const cases = {
   noOverlay: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showOverlay: false, showSaveButton: true }),
   noSave: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showSaveButton: false }),
   bad: viewerView({ deviceName: CAM.bad, mode: 'snapshot', snapshotInterval: 1000 }),
+  objectFit: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, objectFit: 'cover' }),
   empty: { custom: {}, params: {}, props: { defaultSize: { height: 640, width: 1366 } },
     root: { children: [{ meta: { name: 'Nothing' }, position: { basis: '22px', grow: 0, shrink: 0 }, props: { text: 'No camera here' }, type: 'ia.display.label' }],
       meta: { name: 'root' }, props: { direction: 'column' }, type: 'ia.container.flex' } },
   grid: gridView({ columns: 2, rows: 1, cameras: [CAM.ptz, CAM.noPtz], mode: 'snapshot', snapshotInterval: 1000 }),
+  // The same cameras stacked: one column, two rows, a 12 px gap, no overlays.
+  gridStacked: gridView({ columns: 1, rows: 2, gap: 12, showOverlays: false, cameras: [CAM.ptz, CAM.noPtz], mode: 'snapshot', snapshotInterval: 1000 }),
 };
 
 function write(file, data) {

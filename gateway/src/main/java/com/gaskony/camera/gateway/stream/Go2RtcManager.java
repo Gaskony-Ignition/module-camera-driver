@@ -596,7 +596,10 @@ public class Go2RtcManager {
         }
 
         try {
-            String url = String.format("http://127.0.0.1:%d/api/streams?name=%s",
+            // go2rtc deletes by `src` (the stream's name). `name=` is answered 200 and deletes
+            // nothing, which left every deleted or disabled camera's stream, credentials in
+            // its source URL, in go2rtc until the gateway restarted.
+            String url = String.format("http://127.0.0.1:%d/api/streams?src=%s",
                 port,
                 URLEncoder.encode(streamName, StandardCharsets.UTF_8));
 

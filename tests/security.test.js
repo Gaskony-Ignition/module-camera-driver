@@ -134,6 +134,135 @@ print(codes.count(200), codes.count(429))
   assert.ok(out[1] > 0, `no request was rate limited (${out[0]} answered): the spoofed header was believed`);
 });
 
+test('camera.driver.trustedProxies: forwarded addresses are believed from the trusted proxy only', async () => {
+  // From the configured proxy, each forwarded client has its own 600-a-minute allowance: 640
+  // requests from 640 forwarded addresses are all answered. The same 640 for one forwarded
+  // address are limited. (From an untrusted caller the header is ignored: the test above.)
+  const cookie = (await admin.ctx.cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
+  const burst = (xff) => t.fromProxy(`
+import urllib.request, urllib.error, concurrent.futures
+def get(i):
+    req = urllib.request.Request('http://${t.ENV.gatewayIp}:8088${D}/health',
+        headers={'Cookie': ${JSON.stringify(cookie)}, 'X-Forwarded-For': ${xff}})
+    try:
+        return urllib.request.urlopen(req, timeout=20).status
+    except urllib.error.HTTPError as e:
+        return e.code
+with concurrent.futures.ThreadPoolExecutor(32) as ex:
+    codes = list(ex.map(get, range(640)))
+print(codes.count(200), codes.count(429))
+`).trim().split(' ').map(Number);
+  const many = burst("'198.51.%d.%d' % (i >> 8, i & 255)");
+  assert.deepStrictEqual(many, [640, 0], `each forwarded client was not counted on its own: ${many[0]} answered, ${many[1]} limited`);
+  const one = burst("'203.0.113.9'");
+  assert.ok(one[1] > 0, `one forwarded client sending 640 was never limited (${one[0]} answered)`);
+});
+
+// The gateway's own configuration API, as an administrator (session cookie and CSRF token).
+const R = '/data/api/v1/resources';
+async function gw(method, p, body) {
+  const r = await t.api(admin.ctx, method, p, { headers: { 'X-CSRF-Token': await csrf(), 'Content-Type': 'application/json' }, data: body === undefined ? undefined : JSON.stringify(body) });
+  assert.ok(r.status === 200, `${method} ${p}: ${r.status} ${r.text.slice(0, 300)}`);
+  return r.json;
+}
+const singleton = async (type) => (await t.api(admin.ctx, 'GET', `${R}/singleton/ignition/${type}`)).json;
+const putSingleton = (type, cur, config) => gw('PUT', `${R}/ignition/${type}`, [{ collection: cur.collection, signature: cur.signature, enabled: true, config }]);
+// Adds levels to the gateway's Read (and Write) permissions for the length of fn, then puts
+// them back.
+async function withReadLevels(extra, fn, extraWrite = []) {
+  const props = await singleton('security-properties');
+  const before = JSON.parse(JSON.stringify(props.config));
+  const config = JSON.parse(JSON.stringify(props.config));
+  config.readPermissions.securityLevels.push(...extra);
+  config.writePermissions.securityLevels.push(...extraWrite);
+  await putSingleton('security-properties', props, config);
+  try { return await fn(); } finally { await putSingleton('security-properties', await singleton('security-properties'), before); }
+}
+async function apiToken(name, levels) {
+  const g = await gw('POST', '/data/api/v1/api-token/generate', {});
+  await gw('POST', `${R}/ignition/api-token`, [{ name, enabled: true, config: { profile: { type: 'basic-token', secureChannelRequired: false, securityLevels: levels, timestamp: Date.now() }, settings: { tokenHash: g.hash } } }]);
+  return `${name}:${g.key}`; // the header value Ignition expects: name:key
+}
+
+test('Ignition API tokens: Read lets a token view cameras but not read the log or move PTZ; Write gets the log', async () => {
+  const levels = await singleton('security-levels');
+  const lvBefore = JSON.parse(JSON.stringify(levels.config));
+  const lv = JSON.parse(JSON.stringify(levels.config));
+  lv.securityLevels.push({ name: 'CameraViewer', description: 'camera driver test', children: [] },
+    { name: 'CameraAdmin', description: 'camera driver test', children: [] });
+  await putSingleton('security-levels', levels, lv);
+  const names = ['camdrv-read', 'camdrv-admin'];
+  try {
+    const viewer = { name: 'CameraViewer', children: [] };
+    const camAdmin = { name: 'CameraAdmin', children: [] };
+    // CameraViewer meets Read only; CameraAdmin meets Read and Write. (A token claiming the
+    // Administrator role level is refused by the gateway itself, its own API included.)
+    await withReadLevels([viewer, camAdmin], async () => {
+      const read = await apiToken(names[0], [viewer]);
+      const write = await apiToken(names[1], [camAdmin]);
+      const as = (tok, method, p) => t.anon(method, p, { headers: { 'X-Ignition-API-Token': tok } });
+      await t.until(async () => (await as(read, 'GET', `${D}/devices`)).status === 200, 15000, 'the Read token accepted');
+      assert.ok((await as(read, 'GET', `${D}/devices`)).json.devices.some((d) => d.name === DEV) || (await as(read, 'GET', `${D}/devices`)).text.includes(DEV), 'the device list does not show the camera');
+      const shot = await t.anon('GET', `${D}/snapshot?device=${DEV}`, { headers: { 'X-Ignition-API-Token': read } });
+      assert.strictEqual(shot.status, 200, `snapshot with the Read token: ${shot.status}`);
+      assert.strictEqual((await as(read, 'GET', `${D}/logs/gateway`)).status, 403, 'the Read token got the log');
+      await t.camReset();
+      const mv = await as(read, 'POST', `${D}/ptz/move?device=${DEV}&pan=0.5&tilt=0&zoom=0`);
+      assert.ok([401, 403].includes(mv.status), `PTZ with the Read token: ${mv.status}`);
+      assert.ok(!(await t.camLog()).log.some((e) => e.op === 'ContinuousMove'), 'the Read token moved the camera');
+      const log = await as(write, 'GET', `${D}/logs/gateway`);
+      assert.strictEqual(log.status, 200, `the Write token was refused the log: ${log.status}`);
+      // A token nobody issued gets nothing.
+      assert.ok([401, 403].includes((await as('camdrv-read:not-the-key', 'GET', `${D}/devices`)).status));
+    }, [camAdmin]);
+  } finally {
+    await t.api(admin.ctx, 'POST', `${R}/delete/ignition/api-token`, { headers: { 'X-CSRF-Token': await csrf(), 'Content-Type': 'application/json' }, data: JSON.stringify(names.map((name) => ({ name }))) });
+    await putSingleton('security-levels', await singleton('security-levels'), lvBefore);
+  }
+});
+
+test('security zone: a zone given Read lets its address view cameras without signing in, not read the log', async () => {
+  const zone = 'CamDrvZone';
+  await gw('POST', `${R}/ignition/security-zone`, [{ name: zone, enabled: true, config: { ipAddresses: [t.ENV.proxyIp], hostNames: [], gatewayNames: [], isSecure: false, directConnection: false, scopeClient: true, scopeDesigner: true, scopeGateway: true } }]);
+  try {
+    await withReadLevels([{ name: 'SecurityZones', children: [{ name: zone, children: [] }] }], async () => {
+      const from = (addr, p) => (addr === 'zone' ? t.fromProxy : t.fromLan)(`
+import urllib.request, urllib.error
+try:
+    print(urllib.request.urlopen('http://${t.ENV.gatewayIp}:8088${p}', timeout=20).status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+`).trim();
+      await t.until(async () => from('zone', `${D}/devices`) === '200', 20000, 'the zone given Read');
+      assert.strictEqual(from('zone', `${D}/logs/gateway`), '403', 'the zone got the log (Write)');
+      assert.match(from('lan', `${D}/devices`), /^40[13]$/, 'an address outside the zone was let in');
+    });
+  } finally {
+    await t.api(admin.ctx, 'POST', `${R}/delete/ignition/security-zone`, { headers: { 'X-CSRF-Token': await csrf(), 'Content-Type': 'application/json' }, data: JSON.stringify([{ name: zone }]) });
+  }
+});
+
+test('GET /ptz/status reports the camera\'s position and movement', async () => {
+  await t.camReset();
+  const status = async () => (await t.api(admin.ctx, 'GET', `${D}/ptz/status?device=${DEV}`)).json;
+  await t.until(async () => (await status())?.pan === 0, 15000, 'pan 0 after the reset');
+  const mv = await t.api(admin.ctx, 'POST', `${D}/ptz/move?device=${DEV}&pan=0.5&tilt=0.25&zoom=0`, { headers: { 'X-CSRF-Token': await csrf() } });
+  assert.strictEqual(mv.status, 200);
+  // The fake camera adds each move's speed to its position and reports MOVING until Stop.
+  await t.until(async () => { const s = await status(); return s.pan === 0.5 && s.tilt === 0.25 && /MOVING/i.test(String(s.moveStatus)); }, 15000, 'pan 0.5, tilt 0.25, moving');
+  await t.api(admin.ctx, 'POST', `${D}/ptz/stop?device=${DEV}`, { headers: { 'X-CSRF-Token': await csrf() } });
+  await t.until(async () => /IDLE/i.test(String((await status()).moveStatus)), 15000, 'idle after Stop');
+});
+
+test('GET /connection-browser and /player serve their pages to a signed-in user', async () => {
+  for (const [p, marker] of [[`${D}/connection-browser`, /<html|<!doctype/i], [`${D}/player?device=${DEV}`, /<html|<!doctype/i]]) {
+    const r = await t.api(admin.ctx, 'GET', p);
+    assert.strictEqual(r.status, 200, `${p}: ${r.status}`);
+    assert.match(r.headers['content-type'] || '', /text\/html/);
+    assert.match(r.text, marker);
+  }
+});
+
 test('/devices and the device status never carry credentials', async () => {
   const pass = t.ENV.cam.pass;
   for (const p of [`${D}/devices`, `${D}/device/${DEV}/status`]) {

@@ -323,8 +323,9 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         }
 
         // Running only if the camera really answers on at least one switched-on method; a
-        // wrong address or password used to show "Running" here regardless.
-        checkConnectionAndSetStatus();
+        // wrong address or password used to show "Running" here regardless. Checked again every
+        // RECHECK_DELAY_S, so a camera that goes away later shows Error (and Running when back).
+        recheckLoop();
 
         logger.info("=== Camera {} started: RTSP={}, Snapshot={}, MJPEG={}, ONVIF={}, PTZ={}, go2rtc={} ===",
             context.getName(),
@@ -843,7 +844,7 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
 
     // ── Connection check ──
 
-    /** How long a device in error waits before checking the camera again. */
+    /** How long a device waits before checking the camera again. */
     private static final long RECHECK_DELAY_S = 30;
 
     /**
@@ -867,29 +868,48 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         return lastConnectionCheck;
     }
 
+    /** Checks now, then again every RECHECK_DELAY_S until the device stops (one chain per device). */
+    private void recheckLoop() {
+        if (stopped) {
+            return;
+        }
+        checkConnectionAndSetStatus();
+        java.util.concurrent.CompletableFuture.delayedExecutor(RECHECK_DELAY_S, java.util.concurrent.TimeUnit.SECONDS,
+            CameraExtensionPoint.getProbeExecutor()).execute(this::recheckLoop);
+    }
+
     private void checkConnectionAndSetStatus() {
         if (stopped) {
             return;
         }
         List<ConnectionTester.Result> results = testConnection();
+        String before = deviceStatus;
+        String problems = ConnectionTester.summary(results);
+        // The OPC Status/ConnectionStatus node follows every check (it used to say "Connected"
+        // from start-up on, whatever the camera did afterwards).
+        String opcStatus = ConnectionTester.anyWorks(results) ? "Connected" : "Error";
+        try {
+            if (onvifAddressSpaceBuilder != null) {
+                onvifAddressSpaceBuilder.updateVariableValue("Status/ConnectionStatus", opcStatus);
+            }
+            if (genericAddressSpaceBuilder != null) {
+                genericAddressSpaceBuilder.updateVariableValue("Status/ConnectionStatus", opcStatus);
+            }
+        } catch (Exception e) {
+            logger.debug("Could not update Status/ConnectionStatus: {}", e.getMessage());
+        }
         if (ConnectionTester.anyWorks(results)) {
             deviceStatus = DeviceStatus.RUNNING.displayName();
-            String problems = ConnectionTester.summary(results);
-            if (!problems.isEmpty()) {
+            // Logged when something changes, not on every recheck.
+            if (!problems.isEmpty() && !deviceStatus.equals(before)) {
                 logger.warn("Camera {} is running, but: {}", context.getName(), problems);
             }
         } else {
-            deviceStatus = DeviceStatus.ERROR.displayName() + ": " + ConnectionTester.summary(results);
-            logger.warn("Camera {} is not reachable: {} (checking again in {} s)", context.getName(),
-                ConnectionTester.summary(results), RECHECK_DELAY_S);
-            // Check again later, so a camera that was off when the gateway started comes
-            // back without anyone having to touch the device.
-            java.util.concurrent.CompletableFuture.delayedExecutor(RECHECK_DELAY_S, java.util.concurrent.TimeUnit.SECONDS,
-                CameraExtensionPoint.getProbeExecutor()).execute(() -> {
-                    if (!stopped && deviceStatus.startsWith(DeviceStatus.ERROR.displayName())) {
-                        checkConnectionAndSetStatus();
-                    }
-                });
+            deviceStatus = DeviceStatus.ERROR.displayName() + ": " + problems;
+            if (!deviceStatus.equals(before)) {
+                logger.warn("Camera {} is not reachable: {} (checking again every {} s)", context.getName(),
+                    problems, RECHECK_DELAY_S);
+            }
         }
     }
 

@@ -209,6 +209,42 @@ test('PTZ pad: holding Pan right moves the camera, releasing stops it', async ()
   await ctx.close();
 });
 
+test('PTZ pad: a move the camera refuses is shown over the picture, not swallowed', async () => {
+  const { page, ctx } = await open('viewer');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  const right = page.getByRole('button', { name: 'Pan right' });
+  await right.waitFor({ timeout: 30000 });
+  await t.camReset();
+  await t.camConfig(t.ENV.camIp, { ptzFault: true });
+  try {
+    await right.hover();
+    await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.up();
+    const notice = page.locator('[data-component="cam.display.camera-viewer"] [role=alert]', { hasText: 'PTZ failed' });
+    await notice.waitFor({ timeout: 15000 });
+    assert.match((await notice.innerText()).trim(), /^PTZ failed \(HTTP 5\d\d\)/);
+    // The camera was asked (and refused): the message is about a real attempt.
+    assert.ok((await t.camLog()).log.some((e) => e.op === 'ContinuousMove'), 'the move never reached the camera');
+    assert.strictEqual(await out(page, 'Status'), 'streaming', 'a PTZ failure must not stop the picture');
+  } finally {
+    await t.camReset();
+  }
+  await ctx.close();
+});
+
+test('objectFit: the picture is scaled as the property says (cover here, contain by default)', async () => {
+  const fit = async (name) => {
+    const { page, ctx } = await open(name);
+    await waitOut(page, 'Status', /^streaming$/, 90000);
+    const img = page.locator('[data-component="cam.display.camera-viewer"] img');
+    await t.until(async () => img.evaluate((i) => i.naturalWidth > 0), 30000, 'a frame');
+    const v = await img.evaluate((i) => getComputedStyle(i).objectFit);
+    await ctx.close();
+    return v;
+  };
+  assert.strictEqual(await fit('objectFit'), 'cover');
+  assert.strictEqual(await fit('viewerNoPtzProp'), 'contain');
+});
+
 test('PTZ pad is not shown for a camera without PTZ, even with showPtzControls on', async () => {
   const { page, ctx, answered } = await open('noPtzCamera');
   await waitOut(page, 'Status', /^streaming$/, 90000);
@@ -278,6 +314,29 @@ test('Camera Grid: both cells stream, each cell saves its own snapshot', async (
   await t.until(async () => (await page.locator('div[data-component="cam.display.camera-grid"] img[style*="block"]').count()) === 2, 90000, 'two cells streaming');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save snapshot' }).first().click()]);
   assert.match(dl.suggestedFilename(), new RegExp(`^${CAM.ptz}_.*\\.jpg$`));
+  await ctx.close();
+});
+
+test('Camera Grid: columns, rows and gap lay the cells out; showOverlays false hides the names', async () => {
+  const cellsOf = async (page) => {
+    const grid = page.locator('div[data-component="cam.display.camera-grid"]');
+    await t.until(async () => (await grid.locator('img[style*="block"]').count()) === 2, 90000, 'two cells streaming');
+    return { grid, boxes: await grid.locator(':scope > div').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })) };
+  };
+  // Two columns, one row, overlays on (the default): side by side, names shown.
+  let { page, ctx } = await open('grid');
+  let { grid, boxes } = await cellsOf(page);
+  assert.strictEqual(boxes.length, 2);
+  assert.ok(Math.abs(boxes[0].y - boxes[1].y) < 1 && boxes[1].x > boxes[0].x + boxes[0].w - 1, `not side by side: ${JSON.stringify(boxes)}`);
+  assert.ok((await grid.innerText()).includes(CAM.ptz), 'overlay name missing with showOverlays on');
+  await ctx.close();
+  // One column, two rows, gap 12, overlays off: stacked 12 px apart, no names.
+  ({ page, ctx } = await open('gridStacked'));
+  ({ grid, boxes } = await cellsOf(page));
+  assert.strictEqual(boxes.length, 2);
+  assert.ok(Math.abs(boxes[0].x - boxes[1].x) < 1, `not one column: ${JSON.stringify(boxes)}`);
+  assert.ok(Math.abs(boxes[1].y - (boxes[0].y + boxes[0].h) - 12) < 1, `gap is not 12 px: ${JSON.stringify(boxes)}`);
+  assert.ok(!(await grid.innerText()).includes(CAM.ptz), 'overlay name shown with showOverlays off');
   await ctx.close();
 });
 
