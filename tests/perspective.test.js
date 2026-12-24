@@ -77,8 +77,9 @@ test.before(async () => {
   await create(CAM.noPtz, { rtsp: false, ip: t.ENV.otherIp });
   await create(CAM.bad, { rtsp: false, pass: 'wrong' });
   await create(CAM.bad2, { rtsp: false, pass: 'also-wrong' });
-  for (const n of [CAM.ptz, CAM.noPtz]) {
-    await t.until(async () => (await t.api(admin.ctx, 'GET', `${D}/device/${n}/status`)).json?.status === 'Running', 90000, `${n} Running`);
+  await create(CAM.spaced, { rtsp: false });
+  for (const n of [CAM.ptz, CAM.noPtz, CAM.spaced]) {
+    await t.until(async () => (await t.api(admin.ctx, 'GET', `${D}/device/${encodeURIComponent(n)}/status`)).json?.status === 'Running', 90000, `${n} Running`);
   }
 });
 test.after(async () => {
@@ -117,6 +118,35 @@ test('signed in: the viewer streams, and props.status / props.transport report i
   assert.match(await out(page, 'Transport'), /^(webrtc|mse|snapshot)$/);
   assert.ok(Number(await out(page, 'Events')) >= 2, 'onStatusChange did not fire');
   assert.strictEqual(await out(page, 'LastEvent'), 'streaming');
+  await ctx.close();
+});
+
+// CameraAccess checks a /device/<name>/ request against the gateway's own URL-decoded path
+// parameter, the value the handler then answers about (CameraAccessTest checks that it reads that
+// parameter; this checks the real gateway's decoding end to end). A camera whose name the path
+// must encode: its token opens its own status however the path spells the name, and the answer
+// is about that camera; a spelling that decodes to another name is refused.
+test('a camera whose name the URL encodes: its token opens /device/<encoded name>/status, and only that camera', async () => {
+  const { page, tokens, ctx } = await open('spaced');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  let tok;
+  await t.until(async () => {
+    tok = lastToken(tokens);
+    return tok && (await t.anon('GET', `${D}/snapshot?device=${encodeURIComponent(CAM.spaced)}`, { headers: { 'X-Camera-Token': tok } })).status === 200;
+  }, 20000, 'the component\'s current token to work for its own camera');
+  for (const spelt of ['Gate%20Cam%20(2)', 'Gate%20Cam%20%282%29', encodeURIComponent(CAM.spaced)]) {
+    const r = await t.anon('GET', `${D}/device/${spelt}/status`, { headers: { 'X-Camera-Token': tok } });
+    assert.strictEqual(r.status, 200, `/device/${spelt}/status with its own token: ${r.status}`);
+    assert.strictEqual(r.json?.name, CAM.spaced, `answered about ${r.json?.name}`);
+  }
+  // The path and a query naming the same camera agree (a query's + is a space).
+  const agreeing = await t.anon('GET', `${D}/device/Gate%20Cam%20(2)/status?device=Gate+Cam+(2)`, { headers: { 'X-Camera-Token': tok } });
+  assert.strictEqual(agreeing.status, 200, `path and query naming the same camera: ${agreeing.status}`);
+  // Spellings that decode to other names are not this camera.
+  for (const other of ['Gate%2520Cam%2520(2)', 'Gate%20Cam%20(3)', `${encodeURIComponent(CAM.ptz)}`]) {
+    const r = await t.anon('GET', `${D}/device/${other}/status`, { headers: { 'X-Camera-Token': tok } });
+    assert.ok([401, 403].includes(r.status), `/device/${other}/status answered this camera's token: ${r.status}`);
+  }
   await ctx.close();
 });
 

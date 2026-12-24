@@ -39,8 +39,12 @@ class CameraAccessTest {
     }
 
     @Test
-    void pathCameraIsTheValueTheHandlerReads() {
-        // The handler reads ctx.getParameter("name"): the gateway's decoded path segment.
+    void pathCameraIsTheContextsNameParameter() {
+        // The handler reads ctx.getParameter("name"), which the gateway's Route has set to the
+        // URL-decoded path segment; the access check must read that same parameter. This test
+        // cannot tell the gateway's decoding from URLDecoder's (both give "B C+" here): that the
+        // real gateway's decoding and the check agree is tested live, in perspective.test.js
+        // ("a camera whose name the URL encodes").
         RequestContext c = ctx("/data/camera-driver/device/B+C%2B/status", "B C+", null, null);
         assertThat(CameraAccess.requestedCamera(c)).isEqualTo(c.getParameter("name")).isEqualTo("B C+");
     }

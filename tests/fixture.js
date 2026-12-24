@@ -85,7 +85,9 @@ function gridView(props) {
 }
 
 // The device names tests/perspective.test.js creates.
-const CAM = { ptz: 'PCam', noPtz: 'NoPtzCam', bad: 'BadCam', bad2: 'BadCam2' };
+// spaced: a name the URL path has to encode (spaces, parentheses), for the check that the
+// gateway's decoding of /device/<name>/ and the access check agree.
+const CAM = { ptz: 'PCam', noPtz: 'NoPtzCam', bad: 'BadCam', bad2: 'BadCam2', spaced: 'Gate Cam (2)' };
 const cases = {
   viewer: viewerView({ deviceName: CAM.ptz, mode: 'auto', showPtzControls: true }),
   // A stream (not snapshot) viewer: it does not poll, so only a restart can recover it.
@@ -97,6 +99,7 @@ const cases = {
   noSave: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, showSaveButton: false }),
   bad: viewerView({ deviceName: CAM.bad, mode: 'snapshot', snapshotInterval: 1000 }),
   objectFit: viewerView({ deviceName: CAM.noPtz, mode: 'snapshot', snapshotInterval: 1000, objectFit: 'cover' }),
+  spaced: viewerView({ deviceName: CAM.spaced, mode: 'snapshot', snapshotInterval: 1000, showPtzControls: false }),
   empty: { custom: {}, params: {}, props: { defaultSize: { height: 640, width: 1366 } },
     root: { children: [{ meta: { name: 'Nothing' }, position: { basis: '22px', grow: 0, shrink: 0 }, props: { text: 'No camera here' }, type: 'ia.display.label' }],
       meta: { name: 'root' }, props: { direction: 'column' }, type: 'ia.container.flex' } },
