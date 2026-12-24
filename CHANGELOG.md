@@ -132,6 +132,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every token, so a burst of components cannot sign every other viewer out; its WARN is logged
   once each time the store fills, not on every token minted while it is full
   (`SessionTokenStoreTest` "atTheCapAnEarlierLiveTokenStillWorks", "capWarningIsLoggedOncePerEpisode").
+- A camera token on `/device/:name/...` is checked against `:name` as the gateway hands it to
+  the handler (`RequestContext.getParameter("name")`), not a second decoding of the URI. In
+  8.3.10 the two agree (the gateway's Route URL-decodes the segment the same way), so this
+  removes the doubt rather than a known fault. `CameraAccessTest` now uses a real
+  `RequestContext` and stubs `getParameter`, so a `?device=`-wins regression fails it.
 - "Insecure" TLS never worked for a self-signed camera certificate without a subject
   alternative name: the HTTP client also ran Java's built-in host-name check.
 - The SSL/TLS Validation Mode select showed "Select" when editing any saved device: the

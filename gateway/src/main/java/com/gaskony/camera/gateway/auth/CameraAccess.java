@@ -52,19 +52,14 @@ public final class CameraAccess {
      * path parameter of {@code /device/:name/status}.
      */
     static String requestedCamera(RequestContext ctx) {
-        // RequestContext.getParameter() answers path and query parameters alike, so read the
-        // path's own :name first and treat a disagreeing ?device= (or ?name=) as no camera:
-        // otherwise a token for camera A could ask /device/B/status?device=A.
+        // The gateway's Route puts the URL-decoded :name path parameter into the context before
+        // it runs the access check, and RequestContext.getParameter() answers that first (then
+        // the query string). The /device/:name/ handlers read ctx.getParameter("name"), so read
+        // the same value here instead of decoding the URI ourselves. A disagreeing ?device= or
+        // ?name= is then treated as no camera: otherwise a token for camera A could ask
+        // /device/B/status?device=A.
         String path = ctx.getRequest().getRequestURI();
-        String fromPath = null;
-        String marker = "/device/";
-        int i = path == null ? -1 : path.indexOf(marker);
-        if (i >= 0) {
-            int start = i + marker.length();
-            int end = path.indexOf('/', start);
-            fromPath = java.net.URLDecoder.decode(end < 0 ? path.substring(start) : path.substring(start, end),
-                java.nio.charset.StandardCharsets.UTF_8);
-        }
+        String fromPath = path != null && path.contains("/device/") ? ctx.getParameter("name") : null;
         String[] queried = ctx.getRequest().getParameterValues("device");
         String[] named = ctx.getRequest().getParameterValues("name");
         java.util.Set<String> asked = new java.util.HashSet<>();
