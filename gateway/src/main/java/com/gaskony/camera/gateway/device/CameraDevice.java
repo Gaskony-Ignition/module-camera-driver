@@ -337,6 +337,11 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         // wrong address or password used to show "Running" here regardless. Checked again every
         // RECHECK_DELAY_S, so a camera that goes away later shows Error (and Running when back).
         recheckLoop();
+        if (stopped) {
+            // Deleted or disabled while starting: say nothing about a device that has gone.
+            logger.info("Camera {} stopped while starting", context.getName());
+            return;
+        }
 
         logger.info("=== Camera {} started: RTSP={}, Snapshot={}, MJPEG={}, ONVIF={}, PTZ={}, go2rtc={} ===",
             context.getName(),
@@ -855,7 +860,7 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
 
     // ── Connection check ──
 
-    /** Added to an Error status after a refused login (see {@link #recheckLoop()}). */
+    /** Added to a status after a refused login (see {@link #notRecheckedNotice}). */
     static final String NOT_RECHECKED = "not checked again until the device is saved";
 
     /** How long a device waits before checking the camera again. */
@@ -882,20 +887,31 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         return lastConnectionCheck;
     }
 
-    /** Checks now, then again every RECHECK_DELAY_S until the device stops (one chain per device). */
+    /**
+     * Methods that refused the login, with the result that said so. They are left out of later
+     * checks: many cameras lock the account (or the address) after a few refused logins, and
+     * would stay locked after the password is fixed. Saving the device starts a new instance,
+     * which checks them again. Used only by the recheck chain, one check at a time.
+     */
+    private final Map<String, ConnectionTester.Result> refusedMethods =
+        java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>());
+
+    /**
+     * Checks now, then again every RECHECK_DELAY_S until the device stops (one chain per device).
+     * The chain stops early only when every method it checks has refused the login: while one
+     * method still works (or is still tried), a camera that goes silent must show Error.
+     */
     private void recheckLoop() {
         if (stopped) {
             return;
         }
         checkConnectionAndSetStatus();
-        // A refused login is not retried: many cameras lock the account (or the address) after a
-        // few, and would stay locked after the password is fixed. Saving the device starts a new
-        // instance, which checks again.
-        if (ConnectionTester.credentialsRejected(lastConnectionCheck)) {
-            if (!deviceStatus.startsWith(DeviceStatus.RUNNING.displayName())) {
-                deviceStatus = deviceStatus + "; " + NOT_RECHECKED;
-            }
-            logger.warn("Camera {} refused the user name or password: not checked again until the device is saved",
+        if (stopped) {
+            return;
+        }
+        List<ConnectionTester.Result> last = lastRecheck;
+        if (!last.isEmpty() && last.stream().allMatch(ConnectionTester::refused)) {
+            logger.warn("Camera {}: every method was refused: not checked again until the device is saved",
                 context.getName());
             return;
         }
@@ -903,11 +919,87 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
             CameraExtensionPoint.getRecheckExecutor()).execute(this::recheckLoop);
     }
 
+    /** The last recheck's results, the refused methods' earlier results included. */
+    private volatile List<ConnectionTester.Result> lastRecheck = List.of();
+
+    /** Like {@link #testConnection()}, leaving out the methods that refused the login. */
+    private List<ConnectionTester.Result> recheckConnection() {
+        if (!go2RtcStreamRegistered) {
+            tryRegisterGo2Rtc();
+        }
+        java.util.Set<String> skip;
+        synchronized (refusedMethods) {
+            skip = java.util.Set.copyOf(refusedMethods.keySet());
+        }
+        String password = CredentialUtil.resolvePassword(context.getGatewayContext(), config.connection().password());
+        List<ConnectionTester.Result> fresh = ConnectionTester.run(config, password, context.getName(),
+            effectiveSnapshotUrl, effectiveMjpegUrl, effectiveRtspUrl, go2RtcManager, go2RtcStreamRegistered,
+            credentialHosts(), skip);
+        List<String> newlyRefused = new ArrayList<>();
+        for (ConnectionTester.Result r : fresh) {
+            if (ConnectionTester.refused(r) && refusedMethods.putIfAbsent(r.method(), r) == null) {
+                newlyRefused.add(r.method());
+            }
+        }
+        if (!newlyRefused.isEmpty()) {
+            logger.warn("Camera {}: {} refused (see the status for why): not checked again until the device is saved",
+                context.getName(), String.join(", ", newlyRefused));
+        }
+        List<ConnectionTester.Result> all = new ArrayList<>(fresh);
+        synchronized (refusedMethods) {
+            for (ConnectionTester.Result r : refusedMethods.values()) {
+                if (!all.contains(r)) {
+                    all.add(r);
+                }
+            }
+        }
+        lastConnectionCheck = List.copyOf(all);
+        lastRecheck = lastConnectionCheck;
+        return lastConnectionCheck;
+    }
+
+    /**
+     * The words added to a status when a method refused the login: which methods are not
+     * checked again (all of them, when nothing else is checked).
+     */
+    static String notRecheckedNotice(List<ConnectionTester.Result> results) {
+        List<String> refused = new ArrayList<>();
+        boolean othersChecked = false;
+        for (ConnectionTester.Result r : results) {
+            if (ConnectionTester.refused(r)) {
+                refused.add(r.method());
+            } else {
+                othersChecked = true;
+            }
+        }
+        if (refused.isEmpty()) {
+            return "";
+        }
+        return othersChecked ? String.join(", ", refused) + " " + NOT_RECHECKED : NOT_RECHECKED;
+    }
+
+    /**
+     * The device status for a check's results: Running when any method works ("Running, but:"
+     * with the refused methods when there are any), Error with every failure otherwise.
+     */
+    static String statusFor(List<ConnectionTester.Result> results) {
+        String notice = notRecheckedNotice(results);
+        if (ConnectionTester.anyWorks(results)) {
+            if (notice.isEmpty()) {
+                return DeviceStatus.RUNNING.displayName();
+            }
+            List<ConnectionTester.Result> refused = results.stream().filter(ConnectionTester::refused).toList();
+            return DeviceStatus.RUNNING_BUT + ConnectionTester.summary(refused) + "; " + notice;
+        }
+        String problems = ConnectionTester.summary(results);
+        return DeviceStatus.ERROR.displayName() + ": " + problems + (notice.isEmpty() ? "" : "; " + notice);
+    }
+
     private void checkConnectionAndSetStatus() {
         if (stopped) {
             return;
         }
-        List<ConnectionTester.Result> results = testConnection();
+        List<ConnectionTester.Result> results = recheckConnection();
         String before = deviceStatus;
         String problems = ConnectionTester.summary(results);
         // The OPC Status/ConnectionStatus node follows every check (it used to say "Connected"
@@ -923,17 +1015,17 @@ public class CameraDevice extends ManagedAddressSpaceWithLifecycle implements De
         } catch (Exception e) {
             logger.debug("Could not update Status/ConnectionStatus: {}", e.getMessage());
         }
-        if (ConnectionTester.anyWorks(results)) {
-            deviceStatus = DeviceStatus.RUNNING.displayName();
-            // Logged when something changes, not on every recheck.
-            if (!problems.isEmpty() && !deviceStatus.equals(before)) {
-                logger.warn("Camera {} is running, but: {}", context.getName(), problems);
-            }
-        } else {
-            deviceStatus = DeviceStatus.ERROR.displayName() + ": " + problems;
-            if (!deviceStatus.equals(before)) {
-                logger.warn("Camera {} is not reachable: {} (checking again every {} s)", context.getName(),
-                    problems, RECHECK_DELAY_S);
+        deviceStatus = statusFor(results);
+        // Logged when something changes, not on every recheck.
+        if (!deviceStatus.equals(before)) {
+            if (ConnectionTester.anyWorks(results)) {
+                if (!problems.isEmpty()) {
+                    logger.warn("Camera {} is running, but: {}", context.getName(), problems);
+                }
+            } else {
+                logger.warn("Camera {} is not reachable: {}{}", context.getName(), problems,
+                    results.stream().allMatch(ConnectionTester::refused) ? ""
+                        : " (checking again every " + RECHECK_DELAY_S + " s)");
             }
         }
     }

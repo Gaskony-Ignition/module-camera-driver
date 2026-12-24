@@ -25,6 +25,13 @@ class DeviceStatusTest {
         assertThat(DeviceStatus.isActive("Connected")).isTrue();
     }
 
+    @Test
+    void runningWithARefusedMethodIsActive() {
+        assertThat(DeviceStatus.isActive(DeviceStatus.RUNNING_BUT + "Snapshot: the camera rejected the user name or password at http://x/s.jpg; "
+            + "Snapshot not checked again until the device is saved")).isTrue();
+        assertThat(DeviceStatus.isActive("Running late")).isFalse();
+    }
+
     // ==================== isActive() — Inactive Statuses ====================
 
     @ParameterizedTest

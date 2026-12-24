@@ -46,8 +46,14 @@ public enum DeviceStatus {
         if (status == null) {
             return false;
         }
-        return RUNNING.displayName.equals(status) || CONNECTED.displayName.equals(status);
+        return RUNNING.displayName.equals(status) || status.startsWith(RUNNING_BUT) || CONNECTED.displayName.equals(status);
     }
+
+    /**
+     * How a Running status starts when one method works and another refused the login: the
+     * device runs, and says which method it no longer checks ("Running, but: Snapshot: ...").
+     */
+    public static final String RUNNING_BUT = "Running, but: ";
 
     @Override
     public String toString() {

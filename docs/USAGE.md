@@ -23,7 +23,8 @@ All fields belong to the single **Camera** device type.
 A running device checks its camera when it starts and then every 30 seconds: each switched-on
 method is tried once (an ONVIF `GetDeviceInformation`, a snapshot request, an MJPEG request
 that reads only the headers, and for RTSP one frame that the bundled go2rtc pulls from the
-stream). The status shows **Running**, or **Error:** with the reason, and the OPC UA node
+stream). The status shows **Running** (or **Running, but:** when a method refused the login,
+below), or **Error:** with the reason, and the OPC UA node
 `Status/ConnectionStatus` follows it.
 
 - **Cost.** Per camera, every 30 seconds: one short request per switched-on method; for RTSP
@@ -31,11 +32,22 @@ stream). The status shows **Running**, or **Error:** with the reason, and the OP
   for up to the Connection Timeout per method. Checks run on two threads of their own
   (`camera-recheck-1`, `-2`), separate from the threads that start devices, so many slow
   cameras delay each other's checks but never a device being added or saved.
-- **A refused password is not retried.** When the camera refuses the user name or password,
-  the device stops checking, and its status ends "not checked again until the device is saved",
-  because many cameras lock the account, or the gateway's address, after a few refused logins.
-  Fix the password and save the device; it checks again at once. The Test connection button
-  still tries when you press it.
+- **A refused password is not retried.** A method the camera refuses (HTTP 401, an ONVIF
+  "not authorised" fault, or HTTP 403) is left out of the later checks, because many cameras
+  lock the account, or the gateway's address, after a few refused logins. The other methods
+  are still checked every 30 seconds, so a camera that goes silent still shows Error. The
+  status names the method that is no longer checked:
+  - one method works: **Running, but:** with the refused method, ending "Snapshot not checked
+    again until the device is saved" (common when the camera's ONVIF account is not its web
+    account, so the snapshot URL refuses the ONVIF user);
+  - nothing works: **Error:** with every reason, ending the same way;
+  - every method refused: **Error:** ending "not checked again until the device is saved",
+    and the device stops checking.
+
+  A 403 is reported as "the camera refused (HTTP 403)", not as a wrong password: a camera can
+  answer 403 to a URL it does not serve this user. Fix the password (or the URL) and save the
+  device; it checks every method again at once. The Test connection button still tries every
+  method when you press it.
 
 ## Endpoint Reference
 

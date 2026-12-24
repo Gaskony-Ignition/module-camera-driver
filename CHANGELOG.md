@@ -136,10 +136,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A camera that stopped answering after its device had started kept showing Running: the
   status was rechecked only while in error. It is now rechecked every 30 seconds whatever it
   shows (logged when it changes).
-- A refused user name or password is not retried: the device stops checking until it is saved
-  again, and its status ends "not checked again until the device is saved" (retrying every 30 s
-  could lock the camera account). The 30-second checks run on threads of their own, so slow
-  cameras cannot hold up a device being added or saved. docs/USAGE.md says what each check costs.
+- A refused user name or password is not retried (retrying every 30 s could lock the camera
+  account): a method the camera refuses is left out of the later checks until the device is
+  saved, and the status says which ("Running, but: Snapshot: ...; Snapshot not checked again
+  until the device is saved" while another method works, "Error: ..." otherwise). The other
+  methods are still checked every 30 seconds, so a camera that goes silent still shows Error;
+  only when every method is refused does the device stop checking. An HTTP 403 is reported as
+  "the camera refused (HTTP 403)", not as a wrong password, and is not retried either.
+  Wherever the module asks whether a device is running (the snapshot and stream routes, the
+  Connection Browser), "Running, but:" counts as Running. The 30-second checks run on threads
+  of their own, so slow cameras cannot hold up a device being added or saved. docs/USAGE.md
+  says what each check costs.
 - The OPC UA node `Status/ConnectionStatus` said "Connected" from start-up on, whatever the
   camera did afterwards; it now follows every recheck ("Connected" or "Error").
 - Deleting or disabling a camera left its stream, camera credentials in the source URL, in
@@ -150,6 +157,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included, after the device had gone. The stream is now never added once the device has
   stopped, and streams that belong to no running camera are removed whenever a camera starts
   or stops.
+  Its log no longer goes on to say "Camera ... started" for a device that has gone.
 - The Connection Browser's Dedicated Page button was announced as "Open dedicated full-page
   view", not the "Dedicated Page" it shows (WCAG 2.5.3 Label in Name); its accessible name now
   starts with the visible text.

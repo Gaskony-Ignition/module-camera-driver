@@ -14,6 +14,7 @@ The expected user and password come from CAM_USER / CAM_PASS. PTZ=0 makes a came
 Test controls (not part of the camera):
   GET  /_log     JSON: PTZ state and every request (op, path, whether credentials were right,
                  the raw Authorization header's scheme, the ContinuousMove Timeout if any)
+  GET  /refused.jpg    always 401 (the ONVIF user has no web access); /forbidden.jpg always 403
   POST /_reset   clears the log and puts PTZ back to 0,0,0
   POST /_config  JSON {"snapshotHost": "1.2.3.4"} makes GetSnapshotUri point at another host
                  {"ptzFault": true} answers ContinuousMove and Stop with a SOAP fault
@@ -145,6 +146,10 @@ class H(BaseHTTPRequestHandler):
             with LOCK: return self.send(200, json.dumps(STATE).encode(), "application/json")
         ok = basic_auth_ok(auth)
         record({"op": "GET", "path": self.path.split("?")[0], "auth": ok, "scheme": (auth or "").split(" ")[0]})
+        if self.path.startswith("/refused.jpg"):
+            return self.challenge()  # a URL the camera user may not open (a separate web account)
+        if self.path.startswith("/forbidden.jpg"):
+            return self.send(403, b"forbidden", "text/plain")  # a URL the camera does not serve this user
         if self.path.startswith("/snapshot.jpg"):
             return self.send(200, JPEG, "image/jpeg") if ok else self.challenge()
         if self.path.startswith("/mjpeg"):

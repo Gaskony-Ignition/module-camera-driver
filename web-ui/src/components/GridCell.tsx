@@ -1,6 +1,7 @@
 import { useRef, useEffect, useCallback, useState } from 'react'
 import { Play, Square, Camera } from 'lucide-react'
 import { API_ENDPOINTS } from '../constants/api'
+import { isRunningStatus } from '../utils/deviceStatus'
 import { CameraStreamEngine, transportLabel, describeTransportFallback, type CameraTransport } from '../utils/CameraStreamEngine'
 import type { Device, GridEvent } from '../types/device'
 
@@ -45,7 +46,7 @@ function GridCell({ cellIndex, devices, selectedCamera, onCameraChange, onEvent,
   const activeTransportRef = useRef<CameraTransport | null>(null)
 
   const statusClass = device
-    ? device.status === 'Running'
+    ? isRunningStatus(device.status)
       ? 'running'
       : device.status?.toLowerCase().includes('error')
         ? 'error'
@@ -57,7 +58,7 @@ function GridCell({ cellIndex, devices, selectedCamera, onCameraChange, onEvent,
   // -- Snapshot refresh ----------------------------------------------------
 
   const loadSnapshot = useCallback(() => {
-    if (!device || device.status !== 'Running' || streamingRef.current) return
+    if (!device || !isRunningStatus(device.status) || streamingRef.current) return
     const profileToken = device.profiles?.[0]?.token ?? ''
     const url = API_ENDPOINTS.snapshot(device.name, profileToken) + `&t=${Date.now()}`
     if (imgRef.current) {
@@ -66,7 +67,7 @@ function GridCell({ cellIndex, devices, selectedCamera, onCameraChange, onEvent,
   }, [device])
 
   useEffect(() => {
-    if (device && device.status === 'Running') {
+    if (device && isRunningStatus(device.status)) {
       loadSnapshot()
       snapshotTimerRef.current = window.setInterval(loadSnapshot, 30_000)
     }
@@ -89,7 +90,7 @@ function GridCell({ cellIndex, devices, selectedCamera, onCameraChange, onEvent,
   // -- Stream controls -----------------------------------------------------
 
   const startStream = useCallback(() => {
-    if (!device || device.status !== 'Running' || !videoRef.current) return
+    if (!device || !isRunningStatus(device.status) || !videoRef.current) return
     const profileToken = device.profiles?.[0]?.token ?? ''
 
     setStreaming(true)
@@ -156,7 +157,7 @@ function GridCell({ cellIndex, devices, selectedCamera, onCameraChange, onEvent,
     }
     if (streamingRef.current && device) {
       // Restore snapshot
-      if (imgRef.current && device.status === 'Running') {
+      if (imgRef.current && isRunningStatus(device.status)) {
         const profileToken = device.profiles?.[0]?.token ?? ''
         imgRef.current.src = API_ENDPOINTS.snapshot(device.name, profileToken) + `&t=${Date.now()}`
         imgRef.current.style.display = 'block'

@@ -3,6 +3,7 @@ import { Camera, RefreshCw, ImageIcon, Play, Copy, Activity } from 'lucide-react
 import PageHeader from './PageHeader'
 import InlineStream from './InlineStream'
 import { API_ENDPOINTS } from '../constants/api'
+import { isRunningStatus } from '../utils/deviceStatus'
 import { apiFetch, apiGet } from '../utils/apiClient'
 import { copyText } from '../utils/copyText'
 import type { ConnectionTest, Device, DevicesResponse } from '../types/device'
@@ -90,7 +91,7 @@ function CamerasView({ onViewChange: _onViewChange }: CamerasViewProps) {
   }, [])
 
   const getStatusBadgeClass = (status: string): string => {
-    if (status === 'Running') return 'badge-running'
+    if (isRunningStatus(status)) return 'badge-running'
     if (status.toLowerCase().startsWith('error')) return 'badge-error'
     return 'badge-other'
   }

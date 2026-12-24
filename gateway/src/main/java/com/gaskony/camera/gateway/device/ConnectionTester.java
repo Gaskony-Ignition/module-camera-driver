@@ -51,11 +51,21 @@ public final class ConnectionTester {
      */
     public static List<Result> run(CameraConfig cfg, String password, String name, String snapshot, String mjpeg,
                                    String rtsp, Go2RtcManager go2rtc, boolean rtspReady, java.util.Set<String> authHosts) {
+        return run(cfg, password, name, snapshot, mjpeg, rtsp, go2rtc, rtspReady, authHosts, java.util.Set.of());
+    }
+
+    /**
+     * Runs the checks, leaving out the methods named in {@code skip} (a method that refused the
+     * login is not tried again: see CameraDevice's recheck).
+     */
+    public static List<Result> run(CameraConfig cfg, String password, String name, String snapshot, String mjpeg,
+                                   String rtsp, Go2RtcManager go2rtc, boolean rtspReady, java.util.Set<String> authHosts,
+                                   java.util.Set<String> skip) {
         List<Result> out = new ArrayList<>();
         CameraConfig.Streams st = cfg.streams();
         CameraConfig.Connection c = cfg.connection();
         int timeoutMs = Math.max(1, c.timeout()) * 1000;
-        if (st == null || st.enableOnvif()) {
+        if ((st == null || st.enableOnvif()) && !skip.contains("ONVIF")) {
             String where = c.ipAddress() + ":" + c.port();
             try (ONVIFClient client = new ONVIFClient(c.ipAddress(), c.port(), c.username(), password,
                     cfg.advanced().useHttps(), Math.max(1, c.timeout()), cfg.advanced().sslValidationMode())) {
@@ -65,13 +75,13 @@ public final class ConnectionTester {
                 out.add(new Result("ONVIF", false, describe(e, where)));
             }
         }
-        if ((st == null || st.enableSnapshot()) && snapshot != null) {
+        if ((st == null || st.enableSnapshot()) && snapshot != null && !skip.contains("Snapshot")) {
             out.add(httpCheck("Snapshot", snapshot, cfg, c.username(), password, timeoutMs, authHosts, true));
         }
-        if ((st == null || st.enableMjpeg()) && mjpeg != null) {
+        if ((st == null || st.enableMjpeg()) && mjpeg != null && !skip.contains("MJPEG")) {
             out.add(httpCheck("MJPEG", mjpeg, cfg, c.username(), password, timeoutMs, authHosts, false));
         }
-        if ((st == null || st.enableRtsp()) && rtsp != null) {
+        if ((st == null || st.enableRtsp()) && rtsp != null && !skip.contains("RTSP")) {
             if (go2rtc == null || !go2rtc.isAvailable() || !rtspReady) {
                 out.add(new Result("RTSP", null, "not checked: the bundled go2rtc is not running yet"));
             } else {
@@ -126,8 +136,13 @@ public final class ConnectionTester {
                 if (wantImage) {
                     EntityUtils.consumeQuietly(entity);
                 }
-                if (code == 401 || code == 403) {
+                if (code == 401) {
                     return new Result(method, false, REJECTED + " at " + shown);
+                }
+                // A 403 can mean "not this user" or "not served here"; it is not claimed to be
+                // a wrong password, but it is not retried either (it may still be a login).
+                if (code == 403) {
+                    return new Result(method, false, FORBIDDEN + " at " + shown);
                 }
                 if (code != 200) {
                     return new Result(method, false, "HTTP " + code + " from " + shown);
@@ -146,9 +161,18 @@ public final class ConnectionTester {
     /** How every refused-credentials result starts (ONVIF's CameraAuthException says the same). */
     static final String REJECTED = "the camera rejected the user name or password";
 
-    /** True when a method failed because the camera refused the user name or password. */
+    /** How a result for an HTTP 403 answer starts. */
+    static final String FORBIDDEN = "the camera refused (HTTP 403)";
+
+    /** True when a method failed because the camera refused the login (401, ONVIF NotAuthorized, or 403). */
+    public static boolean refused(Result r) {
+        return Boolean.FALSE.equals(r.ok()) && r.detail() != null
+            && (r.detail().startsWith(REJECTED) || r.detail().startsWith(FORBIDDEN));
+    }
+
+    /** True when any method failed because the camera refused the login. */
     public static boolean credentialsRejected(List<Result> results) {
-        return results.stream().anyMatch(r -> Boolean.FALSE.equals(r.ok()) && r.detail() != null && r.detail().startsWith(REJECTED));
+        return results.stream().anyMatch(ConnectionTester::refused);
     }
 
     /** Plain words for the usual failures. */

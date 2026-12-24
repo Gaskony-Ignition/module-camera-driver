@@ -78,7 +78,9 @@ the test page sets `localStorage['camdrv.testTimingScale'] = '0.05'`. The produc
 exact value only (anything else means normal pace), so outside the suite it can at most make a
 component refresh its token about once per 4.8 s (over the Perspective websocket, not an HTTP
 route); it changes nothing the gateway grants. A unit test checks that other values are ignored. `TEST_PATTERN=<regex>` with
-`node tests/run.js` runs only the matching tests.
+`node tests/run.js` runs only the matching tests. Name the suites the tests are in as well
+(`TEST_PATTERN='...' node tests/run.js devices`): a file in which no test matches still runs
+its set-up, and one such run (connection-browser) sat idle after it until stopped.
 
 The CameraTest project's identity provider is set in `tests/fixture-data/global-props.data.bin`,
 Ignition's binary project-properties resource; `GlobalPropsGen.java` beside it regenerates it
@@ -151,6 +153,8 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Poll Interval | Device form | `tests/opc.test.js` "Poll Interval: the device polls the camera at the interval set (Status/LastUpdate)" | opc |
 | A camera that stops answering after it started: status Error with reason, Running when back | Device status | `tests/devices.test.js` "a camera that stops answering after it started shows Error with the reason, and Running when back" | devices |
 | A refused password is not retried until the device is saved; the status says so | Device status | `tests/devices.test.js` "a refused password is not retried until the device is saved (cameras lock accounts)" | devices |
+| One method refused, one working: Running says which method is not checked; the other is still checked every 30 s, so a camera that goes silent shows Error; the refused URL is not asked again | Device status | `tests/devices.test.js` "one method refused, one working: Running says so, and a camera that goes silent still shows Error" | devices |
+| An HTTP 403 is reported as a 403, not as a wrong password | Device status | `tests/devices.test.js` "a 403 is reported as a 403, not as a wrong password" | devices |
 | A new device starts promptly beside a dozen cameras that do not answer (rechecks on their own threads) | Device status | `tests/devices.test.js` "a dozen cameras that do not answer: a new device still starts promptly" | devices |
 | A 3.x device saved under `com.onvif.driver.Camera` after the upgrade | Device form | `tests/devices.test.js` "a device saved by 3.x under com.onvif.driver.Camera: ..." (not break-checked: what it checks is the gateway's own behaviour, which no change to the module can break) | devices |
 | Session not signed in: no token, viewer says "Sign in to view cameras" | Perspective | `tests/perspective.test.js` "a session that has not signed in gets no camera token, ..." | perspective |

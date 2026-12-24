@@ -230,6 +230,36 @@ test('a refused password is not retried until the device is saved (cameras lock 
   await t.until(async () => (await status('LockCam'))?.status === 'Running', 90000, 'Running after the password is fixed');
 });
 
+test('one method refused, one working: Running says so, and a camera that goes silent still shows Error', async () => {
+  // ONVIF with the right password works; the snapshot URL answers 401 to that user, as on a
+  // camera whose web account is not its ONVIF account. The refused method is not retried, but
+  // the device goes on checking ONVIF every 30 s (GAS-478 review 7, item 1).
+  await create('PartCam', { ip: t.ENV.otherIp, rtsp: false, snapshotUrl: `http://${t.ENV.otherIp}/refused.jpg`, timeout: 2 });
+  const s = await t.until(async () => { const x = await status('PartCam'); return /^Running/.test(x?.status || '') ? x : null; }, 90000, 'PartCam Running');
+  await t.camReset(t.ENV.otherIp);
+  t.docker('pause', 'camdrv-other');
+  try {
+    const e = await t.until(async () => { const x = await status('PartCam'); return /^Error/.test(x?.status || '') ? x : null; }, 75000, 'PartCam Error after the camera went silent');
+    assert.match(e.status, /ONVIF: no answer/, e.status);
+    assert.match(e.status, /Snapshot not checked again until the device is saved$/, e.status);
+  } finally {
+    t.docker('unpause', 'camdrv-other');
+  }
+  await t.until(async () => /^Running, but: /.test((await status('PartCam'))?.status || ''), 75000, 'PartCam Running again');
+  // Checked after the pause, so the pause is what fails when the checks have stopped.
+  assert.match(s.status, /^Running, but: Snapshot: .*rejected the user name or password.*; Snapshot not checked again until the device is saved$/, s.status);
+  // The refused snapshot URL was not asked again while ONVIF was being checked.
+  const again = (await t.camLog(t.ENV.otherIp)).log.filter((x) => x.path === '/refused.jpg');
+  assert.strictEqual(again.length, 0, `${again.length} requests to the refused snapshot URL after the first check`);
+});
+
+test('a 403 is reported as a 403, not as a wrong password', async () => {
+  await create('DenyCam', { ip: t.ENV.otherIp, rtsp: false, snapshotUrl: `http://${t.ENV.otherIp}/forbidden.jpg` });
+  const s = await t.until(async () => { const x = await status('DenyCam'); return /^Running/.test(x?.status || '') ? x : null; }, 90000, 'DenyCam Running');
+  assert.match(s.status, /^Running, but: Snapshot: the camera refused \(HTTP 403\) at .*forbidden\.jpg; Snapshot not checked again until the device is saved$/, s.status);
+  assert.doesNotMatch(s.status, /user name or password/, s.status);
+});
+
 test('a dozen cameras that do not answer: a new device still starts promptly', async () => {
   // Every running device rechecks its camera every 30 s. A camera that does not answer keeps a
   // recheck waiting for its Connection Timeout on each method: three methods at 10 s each is
