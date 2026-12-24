@@ -9,6 +9,8 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -43,7 +45,7 @@ public final class SessionTokenStore {
     public static final long DEFAULT_TTL_MS = 120_000L;
 
     /** Hard cap on stored tokens, a backstop against unbounded growth. */
-    private static final int MAX_TOKENS = 10_000;
+    static final int MAX_TOKENS = 10_000;
 
     /** What a token lets its holder do. */
     public enum Scope { VIEW, PTZ }
@@ -58,6 +60,12 @@ public final class SessionTokenStore {
     }
 
     private static final Map<String, Grant> TOKENS = new ConcurrentHashMap<>();
+
+    /** True while the store is at its cap; the cap WARN is logged when this turns true. */
+    private static final AtomicBoolean CAP_EPISODE = new AtomicBoolean();
+
+    /** How many cap WARNs have been logged (for tests). */
+    private static final AtomicInteger CAP_WARNINGS = new AtomicInteger();
 
     private SessionTokenStore() {
     }
@@ -76,11 +84,20 @@ public final class SessionTokenStore {
         purgeExpired();
         // Over the cap, drop the tokens closest to expiry rather than all of them, so one
         // burst of components cannot sign every other viewer out at once.
+        // The WARN is logged once per episode: from the first mint that finds the store full
+        // until a mint finds it below the cap again, not once per mint under sustained load.
+        if (TOKENS.size() < MAX_TOKENS) {
+            CAP_EPISODE.set(false);
+        }
         while (TOKENS.size() >= MAX_TOKENS) {
             TOKENS.entrySet().stream().min(java.util.Map.Entry.comparingByValue(
                     java.util.Comparator.comparingLong(Grant::expiresAt)))
                 .ifPresent(e -> TOKENS.remove(e.getKey()));
-            logger.warn("SessionTokenStore reached {} tokens - dropped the oldest", MAX_TOKENS);
+            if (CAP_EPISODE.compareAndSet(false, true)) {
+                CAP_WARNINGS.incrementAndGet();
+                logger.warn("SessionTokenStore reached {} tokens - dropping the oldest until it is below"
+                    + " the cap again (logged once until then)", MAX_TOKENS);
+            }
         }
         byte[] raw = new byte[32];
         SECURE_RANDOM.nextBytes(raw);
@@ -124,5 +141,17 @@ public final class SessionTokenStore {
     /** Clears all tokens. Call on module shutdown. */
     public static void reset() {
         TOKENS.clear();
+        CAP_EPISODE.set(false);
+        CAP_WARNINGS.set(0);
+    }
+
+    /** Number of stored tokens (for tests). */
+    static int size() {
+        return TOKENS.size();
+    }
+
+    /** Number of cap WARNs logged since the last {@link #reset()} (for tests). */
+    static int capWarningsLogged() {
+        return CAP_WARNINGS.get();
     }
 }

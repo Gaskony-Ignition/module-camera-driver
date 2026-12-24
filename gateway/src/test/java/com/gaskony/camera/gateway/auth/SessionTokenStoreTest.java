@@ -58,4 +58,47 @@ class SessionTokenStoreTest {
         assertThat(SessionTokenStore.allows(with(null), "A", SessionTokenStore.Scope.VIEW)).isFalse();
         assertThat(SessionTokenStore.allows(with("made-up"), "A", SessionTokenStore.Scope.VIEW)).isFalse();
     }
+
+    @Test
+    void atTheCapAnEarlierLiveTokenStillWorks() throws InterruptedException {
+        Object others = new Object();
+        for (int i = 0; i < SessionTokenStore.MAX_TOKENS - 2; i++) {
+            SessionTokenStore.mint(others, Set.of("X"), false, () -> true);
+        }
+        // Minted later than every filler, so it is never the one closest to expiry.
+        Thread.sleep(5);
+        String earlier = SessionTokenStore.mint(this, Set.of("A"), false, () -> true);
+        SessionTokenStore.mint(others, Set.of("X"), false, () -> true);
+        assertThat(SessionTokenStore.size()).isEqualTo(SessionTokenStore.MAX_TOKENS);
+
+        // Past the cap: each mint drops one oldest token, not every token.
+        String newest = null;
+        for (int i = 0; i < 3; i++) {
+            newest = SessionTokenStore.mint(others, Set.of("X"), false, () -> true);
+        }
+        assertThat(SessionTokenStore.size()).isEqualTo(SessionTokenStore.MAX_TOKENS);
+        assertThat(SessionTokenStore.allows(with(earlier), "A", SessionTokenStore.Scope.VIEW)).isTrue();
+        assertThat(SessionTokenStore.allows(with(newest), "X", SessionTokenStore.Scope.VIEW)).isTrue();
+    }
+
+    @Test
+    void capWarningIsLoggedOncePerEpisode() {
+        Object others = new Object();
+        for (int i = 0; i < SessionTokenStore.MAX_TOKENS; i++) {
+            SessionTokenStore.mint(others, Set.of("X"), false, () -> true);
+        }
+        assertThat(SessionTokenStore.capWarningsLogged()).isZero();
+        for (int i = 0; i < 50; i++) {
+            SessionTokenStore.mint(others, Set.of("X"), false, () -> true);
+        }
+        assertThat(SessionTokenStore.capWarningsLogged()).isEqualTo(1);
+
+        // Below the cap again, then full again: a new episode, one more WARN.
+        SessionTokenStore.revokeOwner(others);
+        Object more = new Object();
+        for (int i = 0; i < SessionTokenStore.MAX_TOKENS + 10; i++) {
+            SessionTokenStore.mint(more, Set.of("X"), false, () -> true);
+        }
+        assertThat(SessionTokenStore.capWarningsLogged()).isEqualTo(2);
+    }
 }

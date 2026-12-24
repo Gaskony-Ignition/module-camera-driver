@@ -128,6 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- At its 10,000-token cap the Perspective token store drops the tokens closest to expiry, not
+  every token, so a burst of components cannot sign every other viewer out; its WARN is logged
+  once each time the store fills, not on every token minted while it is full
+  (`SessionTokenStoreTest` "atTheCapAnEarlierLiveTokenStillWorks", "capWarningIsLoggedOncePerEpisode").
 - "Insecure" TLS never worked for a self-signed camera certificate without a subject
   alternative name: the HTTP client also ran Java's built-in host-name check.
 - The SSL/TLS Validation Mode select showed "Select" when editing any saved device: the
