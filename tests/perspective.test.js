@@ -41,9 +41,16 @@ async function open(name, { signIn = true, gate = null, fast = false } = {}) {
   page.on('response', (r) => answered.push(r.url()));
   // Token requests the page sends to the gateway over the Perspective websocket.
   const authRequests = [];
-  page.on('websocket', (ws) => ws.on('framesent', (f) => {
-    if (String(f.payload).includes('camera-auth-request')) authRequests.push(Date.now());
-  }));
+  // The gateway's token replies (a token, or the reason there is none), as received.
+  const authReplies = [];
+  page.on('websocket', (ws) => {
+    ws.on('framesent', (f) => {
+      if (String(f.payload).includes('camera-auth-request')) authRequests.push(Date.now());
+    });
+    ws.on('framereceived', (f) => {
+      if (String(f.payload).includes('camera-auth-token')) authReplies.push(String(f.payload));
+    });
+  });
   await page.goto(`${t.GW}/data/perspective/client/CameraTest/c/${name}`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
   if (signIn) {
@@ -54,7 +61,7 @@ async function open(name, { signIn = true, gate = null, fast = false } = {}) {
     await page.keyboard.press('Enter');
     await page.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 60000 });
   }
-  return { ctx, page, tokens, answered, authRequests };
+  return { ctx, page, tokens, answered, authRequests, authReplies };
 }
 // The labels carry the view's custom values; find them by their meta name.
 async function out(page, name) {
@@ -146,18 +153,18 @@ test('the token is for this component\'s camera only', async () => {
   await ctx.close();
 });
 
-// Writes a Camera Viewer property from the browser, as any script in the page could: through
-// the component's own client-side store (found via React's internal fiber).
-function writeFromBrowser(page, key, value) {
-  return page.evaluate(([k, v]) => {
-    const el = document.querySelector('[data-component="cam.display.camera-viewer"]');
-    if (!el) return 'no viewer';
+// Writes a camera component's property from the browser, as any script in the page could:
+// through the component's own client-side store (found via React's internal fiber).
+function writeFromBrowser(page, key, value, component = 'cam.display.camera-viewer') {
+  return page.evaluate(([k, v, c]) => {
+    const el = document.querySelector(`[data-component="${c}"]`);
+    if (!el) return `no ${c}`;
     let f = el[Object.keys(el).find((x) => x.startsWith('__reactFiber$'))];
     while (f && !(f.memoizedProps && f.memoizedProps.store && f.memoizedProps.store.props && f.memoizedProps.store.props.write)) f = f.return;
     if (!f) return 'no store';
     f.memoizedProps.store.props.write(k, v);
     return 'ok';
-  }, [key, value]);
+  }, [key, value, component]);
 }
 
 test('a camera named by the browser gets no token: rewriting deviceName client-side is refused', async () => {
@@ -186,6 +193,36 @@ test('a camera named by the browser gets no token: rewriting deviceName client-s
   }
   assert.ok(!(await t.camLog()).log.some((e) => e.op === 'ContinuousMove'));
   await ctx.close();
+});
+
+// Every token the gateway sent in its replies (they arrive as JSON inside the websocket frame,
+// possibly escaped).
+const tokensIn = (replies) => replies.flatMap((r) => [...r.matchAll(/token\\?"\s*:\s*\\?"([A-Za-z0-9_-]{40,})/g)].map((m) => m[1]));
+
+test('Camera Grid: a camera named by the browser gets no token: rewriting cameras client-side, one element or the whole list, is refused', async () => {
+  // CAM.bad is not on the grid. With a token for it, its snapshot route would answer past the
+  // access check (404/500/503 for a camera in error); without one, 401/403.
+  for (const [key, value] of [['cameras[1]', CAM.bad], ['cameras', [CAM.ptz, CAM.bad]]]) {
+    const { page, tokens, authReplies, ctx } = await open('grid');
+    await t.until(async () => (await page.locator('div[data-component="cam.display.camera-grid"] img[style*="block"]').count()) === 2, 90000, 'two cells streaming');
+    let tok;
+    await t.until(async () => {
+      tok = lastToken(tokens);
+      return tok && (await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status === 200;
+    }, 20000, 'a working grid token');
+    const before = authReplies.length;
+    assert.strictEqual(await writeFromBrowser(page, key, value, 'cam.display.camera-grid'), 'ok', `writing ${key}`);
+    // The gateway answers the write with a refusal of its own (and a token, were it to accept it).
+    await t.until(async () => authReplies.slice(before).some((r) => r.includes('changed from the browser')), 30000, `the gateway's refusal after the browser wrote ${key}`);
+    await t.until(async () => [401, 403].includes((await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status), 15000, `the old token revoked after writing ${key}`);
+    const seen = new Set([...tokens.map((x) => x.token), ...tokensIn(authReplies)]);
+    assert.ok(seen.size > 0);
+    for (const token of seen) {
+      const r = await t.anon('GET', `${D}/snapshot?device=${CAM.bad}`, { headers: { 'X-Camera-Token': token } });
+      assert.ok([401, 403].includes(r.status), `after writing ${key}, a token works for the camera the browser named: ${r.status}`);
+    }
+    await ctx.close();
+  }
 });
 
 test('the token stops working when the Perspective session signs out', async () => {

@@ -137,6 +137,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   8.3.10 the two agree (the gateway's Route URL-decodes the segment the same way), so this
   removes the doubt rather than a known fault. `CameraAccessTest` now uses a real
   `RequestContext` and stubs `getParameter`, so a `?device=`-wins regression fails it.
+- The Camera Grid's browser-write refusal (one `cameras` element, or the whole list) now has a
+  live test (`tests/perspective.test.js`); only the Camera Viewer's had one.
 - "Insecure" TLS never worked for a self-signed camera certificate without a subject
   alternative name: the HTTP client also ran Java's built-in host-name check.
 - The SSL/TLS Validation Mode select showed "Select" when editing any saved device: the
@@ -188,6 +190,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- README web screenshots recaptured at 1366 x 640 (the laptop size) on a throwaway 8.3.10
+  gateway with synthetic cameras.
+- docs/TESTING.md: the Camera Grid browser-write test, and the 1366 x 640 capture size.
 - docs/architecture.html no longer describes removed features (API keys, lockout,
   `AuthenticationManager`, `ApiKeyStore`, `AccessControl`, the legacy alias type); its access
   node now shows `CameraAccess` and the camera token store.

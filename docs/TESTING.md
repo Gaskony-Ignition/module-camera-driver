@@ -94,7 +94,7 @@ The three web pictures in `docs/images` (`camera-devices-list.png`, `gateway-liv
 `perspective-camera-viewer-grid.png`) come from a kept test rig, so they show the current UI
 and only synthetic cameras: `KEEP_RIG=1 node tests/run.js listeners`, then
 `node scripts/capture-readme-screenshots.js`. It creates four devices on the rig's two test
-patterns, adds a showcase view to the CameraTest project, captures a 1366 x 768 window at 2x
+patterns, adds a showcase view to the CameraTest project, captures a 1366 x 640 window at 2x
 (the unlicensed gateway's trial banner hidden) and removes the devices again.
 `designer-perspective-palette.png` needs a real Designer and is captured by hand.
 
@@ -170,6 +170,7 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Save snapshot that cannot reach the gateway: "Snapshot not saved: ...", nothing downloads | Perspective | `tests/perspective.test.js` "Save snapshot that cannot reach the gateway: ..." (request blocked in the browser); unit: web-ui saveSnapshot.test.ts | perspective |
 | Camera in error: `error` output, `onError`, Retry | Perspective | `tests/perspective.test.js` "a camera in error: props.error says why, onError fires, Retry tries again" | perspective |
 | Browser rewrites `deviceName` / `showPtzControls`: no token for the new camera or PTZ | Perspective | `tests/perspective.test.js` "a camera named by the browser gets no token: ..." | perspective |
+| Browser rewrites the Camera Grid's `cameras` (one element, or the whole list): refused, the earlier token revoked, no token for the new camera | Perspective | `tests/perspective.test.js` "Camera Grid: a camera named by the browser gets no token: ..." | perspective |
 | A component that leaves the page stops asking for tokens | Perspective | `tests/perspective.test.js` "a camera component that has left the page stops asking for tokens" (request pace scaled to 1/20) | perspective |
 | Gateway silent past the retry cap, then back: the viewer plays again with no reload | Perspective | `tests/perspective.test.js` "after a long silence from the gateway the viewer plays again by itself, no reload" (pace scaled to 1/20) | perspective |
 | Token request pace: first retry 2 s, doubling to 15 s, then every 45 s after 8 unanswered; explicit request resets; dispose stops | Perspective | `web-ui/src/perspective/cameraAuth.test.ts` the production timings, unit level (jsdom) | vitest |
