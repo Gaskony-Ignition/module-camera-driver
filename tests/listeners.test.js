@@ -102,3 +102,73 @@ test('go2rtc.yaml, which holds the API password, is readable by its owner only',
   const mode = t.inGateway('stat -c %a /usr/local/bin/ignition/data/camera-driver/go2rtc/go2rtc.yaml').trim();
   assert.strictEqual(mode, '600');
 });
+
+// The PIDs of every go2rtc process in the gateway container.
+function go2rtcPids() {
+  const out = t.inGateway(String.raw`for p in /proc/[0-9]*; do [ "$(readlink $p/exe 2>/dev/null | xargs -r basename)" = go2rtc ] && basename $p; done; true`);
+  return out.split('\n').filter(Boolean).map(Number);
+}
+
+// Reads the first bytes of the device's fMP4 stream through the module's /stream route (which
+// is go2rtc's MP4 output), then hangs up.
+async function streamBytes() {
+  const cookie = (await session.ctx.cookies(t.GW)).map((c) => `${c.name}=${c.value}`).join('; ');
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 20000);
+  try {
+    const r = await fetch(`${t.GW}/data/camera-driver/stream?device=${DEV}`, { headers: { cookie }, signal: ac.signal });
+    if (r.status !== 200 || !/^video\/mp4/.test(r.headers.get('content-type') || '')) return 0;
+    const reader = r.body.getReader();
+    let n = 0;
+    while (n < 1024) { const { value, done } = await reader.read(); if (done) break; n += value.length; }
+    return n;
+  } finally { clearTimeout(timer); ac.abort(); }
+}
+
+// Runs last in this file: it kills go2rtc. Each restart used to add one more monitor thread, so
+// the second exit started two go2rtc processes (review 8, item A). After two kills there must
+// be exactly one go2rtc, holding the API port, and the camera must still stream.
+test('go2rtc killed twice: the module restarts exactly one go2rtc, and the camera still streams', async () => {
+  const since = new Date(Date.now() - 5000).toISOString();
+  for (let kill = 1; kill <= 2; kill++) {
+    const before = go2rtcPids();
+    assert.strictEqual(before.length, 1, `before kill ${kill}: ${before.length} go2rtc processes`);
+    // First a SIGKILL (no output at all), then a SIGQUIT: the Go runtime prints a goroutine dump
+    // and exits with code 2, as a panic does, so the second exit shows the output is logged.
+    t.inGateway(`kill -${kill === 1 ? 'KILL' : 'QUIT'} ${before[0]}`);
+    await t.until(() => { const p = go2rtcPids(); return p.length && !p.includes(before[0]); }, 30000, `go2rtc restarted after kill ${kill}`);
+    // Every monitor that saw the exit relaunches after its own back-off (2 s, 4 s, 8 s, ...),
+    // so watch for 20 s: more than one go2rtc at any point is the fault.
+    const end = Date.now() + 20000;
+    while (Date.now() < end) {
+      const p = go2rtcPids();
+      assert.ok(p.length <= 1, `after kill ${kill}: ${p.length} go2rtc processes`);
+      await t.sleep(1000);
+    }
+    assert.strictEqual(go2rtcPids().length, 1, `after kill ${kill}: go2rtc is not running`);
+  }
+  // The one go2rtc holds the API port (a second one could not bind it), and the stream plays.
+  const socks = go2rtcSockets();
+  assert.ok(socks.some((s) => s.proto === 'tcp' && s.port === 1984), 'the running go2rtc does not hold the API port');
+  const n = await t.until(streamBytes, 60000, `the ${DEV} stream after the restarts`);
+  console.log(`stream after two restarts: ${n} bytes`);
+  await t.sleep(5000); // past the snapshot route's 4 s cache
+  await t.until(async () => (await t.api(session.ctx, 'GET', `/data/camera-driver/snapshot?device=${DEV}`)).status === 200, 60000, 'a snapshot after the restarts');
+  // Each exit is logged at WARN, the SIGQUIT one with the head of the dump go2rtc printed, so a
+  // panic's message is kept; and the log holds neither the camera's password nor the go2rtc API
+  // password. Nothing from the log is printed. (wrapper.log is the container's stdout.)
+  const log = t.docker('logs', '--since', since, t.ENV.container);
+  const lines = log.split('\n');
+  const warn = (code) => lines.findIndex((l) => l.includes(`go2rtc process exited unexpectedly with code: ${code}`));
+  assert.ok(warn(137) >= 0, 'no warning for the SIGKILL exit (137)');
+  const q = warn(2);
+  assert.ok(q >= 0, 'no warning for the SIGQUIT exit (2)');
+  assert.match(lines[q], /its last output:/, 'the SIGQUIT exit was logged without go2rtc\'s output');
+  assert.match(lines[q + 1] || '', /SIGQUIT: quit/, 'the head of go2rtc\'s dump is not the first output line logged');
+  assert.ok(lines.slice(q + 1, q + 40).some((l) => /goroutine /.test(l)), 'no goroutine lines after the SIGQUIT warning');
+  const apiPass = t.inGateway(`sed -n 's/^ *password: *//p' /usr/local/bin/ignition/data/camera-driver/go2rtc/go2rtc.yaml | head -1 | tr -d '"'`).trim();
+  assert.ok(apiPass.length >= 16, 'no go2rtc API password read');
+  assert.ok(!log.includes(t.ENV.cam.pass), 'the gateway log holds the camera password');
+  assert.ok(!log.includes(encodeURIComponent(t.ENV.cam.pass)), 'the gateway log holds the camera password, URL-encoded');
+  assert.ok(!log.includes(apiPass), 'the gateway log holds the go2rtc API password');
+});

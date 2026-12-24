@@ -75,6 +75,16 @@ public class Go2RtcManager {
     private static final int MAX_RESTART_ATTEMPTS = 5;
     private static final long BASE_RESTART_DELAY_MS = 2000;
     private static final int HTTP_TIMEOUT_MS = 5000;
+    /** Lines of go2rtc's output kept for the warning logged when it exits by itself. */
+    private static final int OUTPUT_TAIL_LINES = 20;
+    /** Lines kept from the start of a Go panic or fatal error (its message and first frames). */
+    private static final int PANIC_LINES = 6;
+    /** How the Go runtime starts a crash report: a panic, a fatal error, or a fatal signal's dump. */
+    private static final java.util.regex.Pattern PANIC_START =
+        java.util.regex.Pattern.compile("panic: |fatal error: |SIG[A-Z]+: ");
+    /** A credential passed as a URL query parameter, e.g. {@code ?user=admin&password=x}. */
+    private static final java.util.regex.Pattern CREDENTIAL_QUERY_PARAM = java.util.regex.Pattern.compile(
+        "(?i)([?&](?:user(?:name)?|pass(?:word)?|pwd|token|auth))=[^&\\s\"']*");
     /**
      * A process must stay alive at least this long before it is considered
      * "stable" and the restart counter is reset.  Crashes within this window
@@ -91,7 +101,13 @@ public class Go2RtcManager {
 
     private Path binaryPath;
     private volatile Process process;
-    private Thread monitorThread;
+    private volatile Thread monitorThread;
+    private volatile Thread logReaderThread;
+    private volatile OutputTail processTail;
+    private final AtomicInteger activeMonitors = new AtomicInteger(0);
+    /** Bumped by each {@link #startProcess}; a monitor of an older one stops. */
+    private final AtomicInteger generation = new AtomicInteger(0);
+    private volatile long restartBaseDelayMs = BASE_RESTART_DELAY_MS;
     private CloseableHttpClient httpClient;
 
     private Path ffmpegDir;
@@ -202,14 +218,65 @@ public class Go2RtcManager {
             .setDefaultRequestConfig(requestConfig)
             .build();
 
-        // Launch process
-        launchProcess(configPath);
+        // Launch the process and its one monitor
+        startProcess(configPath);
     }
 
     /**
-     * Launches the go2rtc process with the given config.
+     * Launches go2rtc and starts the one monitor thread that restarts it. The monitor does every
+     * later launch itself, so there is never more than one monitor (review 8: when each launch
+     * started its own monitor, every restart added one more, and the next exit of go2rtc started
+     * one go2rtc per monitor, all but the last out of {@link #stop()}'s reach).
+     * Package-private so a unit test can run it with a stand-in binary.
      */
-    private void launchProcess(Path configPath) {
+    synchronized void startProcess(Path configPath) {
+        // A monitor left from before a stop() (still waiting for this lock) belongs to an older
+        // generation and launches nothing.
+        int gen = generation.incrementAndGet();
+        if (!launchProcess(configPath, gen)) {
+            return;
+        }
+        Thread monitor = new Thread(() -> monitorProcess(configPath, gen), "go2rtc-monitor");
+        monitor.setDaemon(true);
+        monitorThread = monitor;
+        activeMonitors.incrementAndGet(); // counted from here, so the count is never behind
+        monitor.start();
+    }
+
+    /**
+     * Launches the go2rtc process with the given config. Starts no monitor: the caller is
+     * {@link #startProcess} or the monitor itself. Refuses once {@link #stop()} has begun, and
+     * starts the process under the manager's lock (which stop() holds) so that a restart cannot
+     * start a process stop() never sees.
+     *
+     * @return true if the process was started
+     */
+    private boolean launchProcess(Path configPath, int gen) {
+        Process proc = spawn(configPath, gen);
+        if (proc == null) {
+            return false;
+        }
+        logger.info("go2rtc process started (PID: {}) on port {}", proc.pid(), port);
+
+        // Wait briefly for process to initialize
+        try {
+            Thread.sleep(1000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+
+        if (!proc.isAlive()) {
+            running.set(false);
+            logger.error("go2rtc process exited immediately with code: {}", proc.exitValue());
+        }
+        return true;
+    }
+
+    /** Starts the process and its log reader, unless stop() has begun. Null if not started. */
+    private synchronized Process spawn(Path configPath, int gen) {
+        if (shuttingDown.get() || gen != generation.get()) {
+            return null;
+        }
         try {
             ProcessBuilder pb = new ProcessBuilder(
                 binaryPath.toAbsolutePath().toString(),
@@ -228,7 +295,8 @@ public class Go2RtcManager {
                 logger.debug("Added ffmpeg to go2rtc PATH: {}", ffmpegDir.toAbsolutePath());
             }
 
-            process = pb.start();
+            Process proc = pb.start();
+            process = proc;
             running.set(true);
             processStartTime = System.currentTimeMillis();
             // NOTE: restartCount is NOT reset here. It is reset in monitorProcess()
@@ -236,45 +304,32 @@ public class Go2RtcManager {
             // Resetting on every launch would allow an infinite crash loop to cycle
             // forever without MAX_RESTART_ATTEMPTS ever tripping.
 
-            // Start log reader thread
-            Thread logReader = new Thread(() -> readProcessOutput(process), "go2rtc-log-reader");
+            // Start log reader thread; it keeps this process's last lines for the exit warning.
+            OutputTail tail = new OutputTail(OUTPUT_TAIL_LINES);
+            Thread logReader = new Thread(() -> readProcessOutput(proc, tail), "go2rtc-log-reader");
             logReader.setDaemon(true);
+            processTail = tail;
+            logReaderThread = logReader;
             logReader.start();
-
-            // Start monitor thread
-            monitorThread = new Thread(() -> monitorProcess(configPath), "go2rtc-monitor");
-            monitorThread.setDaemon(true);
-            monitorThread.start();
-
-            logger.info("go2rtc process started (PID: {}) on port {}", process.pid(), port);
-
-            // Wait briefly for process to initialize
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-
-            if (!process.isAlive()) {
-                running.set(false);
-                logger.error("go2rtc process exited immediately with code: {}", process.exitValue());
-            }
+            return proc;
 
         } catch (IOException e) {
             logger.error("Failed to start go2rtc process", e);
             running.set(false);
+            return null;
         }
     }
 
     /**
-     * Reads and logs process output.
+     * Reads and logs process output, keeping the last lines in {@code tail}.
      */
-    private void readProcessOutput(Process proc) {
+    private void readProcessOutput(Process proc, OutputTail tail) {
         try (var reader = proc.inputReader(StandardCharsets.UTF_8)) {
             String line;
             while ((line = reader.readLine()) != null) {
-                // go2rtc names a failing source by its URL, which carries the camera's password.
-                logger.debug("[go2rtc] {}", CredentialUtil.redactUserInfoInText(line));
+                String safe = redactOutputLine(line, apiPassword);
+                tail.add(safe);
+                logger.debug("[go2rtc] {}", safe);
             }
         } catch (IOException e) {
             if (!shuttingDown.get()) {
@@ -284,48 +339,137 @@ public class Go2RtcManager {
     }
 
     /**
-     * Monitors the process and auto-restarts on crash.
+     * Makes one line of go2rtc's output safe to log. go2rtc names a failing source by its URL,
+     * which carries the camera's user name and password; a camera URL can also carry them as
+     * query parameters. The go2rtc API password is masked in case a line ever echoes it.
      */
-    private void monitorProcess(Path configPath) {
-        while (!shuttingDown.get()) {
-            try {
-                if (process != null) {
-                    int exitCode = process.waitFor();
-                    running.set(false);
-
-                    if (shuttingDown.get()) {
-                        logger.info("go2rtc process stopped (shutdown requested)");
-                        return;
-                    }
-
-                    logger.warn("go2rtc process exited unexpectedly with code: {}", exitCode);
-
-                    // Only reset the restart counter if the process lived long enough
-                    // to be considered stable.  This prevents a fast crash loop from
-                    // resetting the counter on every iteration and looping forever.
-                    long uptimeMs = System.currentTimeMillis() - processStartTime;
-                    if (uptimeMs >= STABILITY_THRESHOLD_MS) {
-                        logger.debug("go2rtc was stable for {}ms — resetting restart counter", uptimeMs);
-                        restartCount.set(0);
-                    }
-
-                    int attempts = restartCount.incrementAndGet();
-                    if (attempts > MAX_RESTART_ATTEMPTS) {
-                        logger.error("go2rtc exceeded max restart attempts ({}), giving up", MAX_RESTART_ATTEMPTS);
-                        return;
-                    }
-
-                    long delay = BASE_RESTART_DELAY_MS * (long) Math.pow(2, attempts - 1);
-                    logger.info("Restarting go2rtc in {}ms (attempt {}/{})", delay, attempts, MAX_RESTART_ATTEMPTS);
-                    Thread.sleep(delay);
-
-                    launchProcess(configPath);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
+    static String redactOutputLine(String line, String secret) {
+        String safe = CredentialUtil.redactUserInfoInText(line);
+        safe = CREDENTIAL_QUERY_PARAM.matcher(safe).replaceAll("$1=***");
+        if (secret != null && !secret.isEmpty()) {
+            safe = safe.replace(secret, "***");
         }
+        return safe;
+    }
+
+    /**
+     * The last lines a go2rtc process wrote, plus the first lines of a Go panic, fatal error or
+     * fatal-signal dump (the goroutine dump is long, and the message comes before it). go2rtc
+     * itself logs at warn, so a process that is simply killed leaves no lines.
+     */
+    static final class OutputTail {
+        private final int max;
+        private final java.util.ArrayDeque<String> lines = new java.util.ArrayDeque<>();
+        private final List<String> panic = new ArrayList<>();
+
+        OutputTail(int max) {
+            this.max = max;
+        }
+
+        synchronized void add(String line) {
+            if (panic.size() < PANIC_LINES
+                && (!panic.isEmpty() || PANIC_START.matcher(line).lookingAt())) {
+                panic.add(line);
+            }
+            if (lines.size() == max) {
+                lines.removeFirst();
+            }
+            lines.addLast(line);
+        }
+
+        /** The panic lines (if any, and if not already among the last lines), then the last lines. */
+        synchronized List<String> snapshot() {
+            List<String> out = new ArrayList<>();
+            if (!panic.isEmpty() && !lines.contains(panic.get(0))) {
+                out.addAll(panic);
+                out.add("...");
+            }
+            out.addAll(lines);
+            return out;
+        }
+    }
+
+    /**
+     * The one monitor: waits for the process, and after an exit other than at shutdown logs the
+     * process's last output at WARN and starts it again, with exponential back-off.
+     */
+    private void monitorProcess(Path configPath, int gen) {
+        try {
+            while (!shuttingDown.get() && gen == generation.get()) {
+                Process proc = process;
+                if (proc == null) {
+                    return;
+                }
+                int exitCode = proc.waitFor();
+                running.set(false);
+
+                if (shuttingDown.get()) {
+                    logger.info("go2rtc process stopped (shutdown requested)");
+                    return;
+                }
+
+                logExit(exitCode);
+
+                // Only reset the restart counter if the process lived long enough
+                // to be considered stable.  This prevents a fast crash loop from
+                // resetting the counter on every iteration and looping forever.
+                long uptimeMs = System.currentTimeMillis() - processStartTime;
+                if (uptimeMs >= STABILITY_THRESHOLD_MS) {
+                    logger.debug("go2rtc was stable for {}ms — resetting restart counter", uptimeMs);
+                    restartCount.set(0);
+                }
+
+                int attempts = restartCount.incrementAndGet();
+                if (attempts > MAX_RESTART_ATTEMPTS) {
+                    logger.error("go2rtc exceeded max restart attempts ({}), giving up", MAX_RESTART_ATTEMPTS);
+                    return;
+                }
+
+                long delay = restartBaseDelayMs * (long) Math.pow(2, attempts - 1);
+                logger.info("Restarting go2rtc in {}ms (attempt {}/{})", delay, attempts, MAX_RESTART_ATTEMPTS);
+                Thread.sleep(delay);
+
+                // On success this replaces `process`, which the loop then waits on; on failure
+                // the loop finds the same dead process and counts another attempt.
+                launchProcess(configPath, gen);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            activeMonitors.decrementAndGet();
+        }
+    }
+
+    /** Logs an exit other than at shutdown, with the process's last output lines. */
+    private void logExit(int exitCode) throws InterruptedException {
+        Thread reader = logReaderThread;
+        if (reader != null) {
+            reader.join(2000); // the rest of the output (a panic's dump) is still in the pipe
+        }
+        OutputTail tail = processTail;
+        List<String> last = tail == null ? List.of() : tail.snapshot();
+        if (last.isEmpty()) {
+            logger.warn("go2rtc process exited unexpectedly with code: {} (no output)", exitCode);
+        } else {
+            logger.warn("go2rtc process exited unexpectedly with code: {}; its last output:\n{}",
+                exitCode, String.join("\n", last));
+        }
+    }
+
+    /** Number of monitor threads running: 1 while go2rtc is managed, 0 after stop(). For tests. */
+    int monitorCount() {
+        return activeMonitors.get();
+    }
+
+    /** The process now running, for tests. */
+    Process currentProcess() {
+        return process;
+    }
+
+    /** Sets the restart back-off base (2 s in production) and the binary, for tests. */
+    synchronized void setForTest(Path binary, long baseDelayMs) {
+        this.binaryPath = binary;
+        this.restartBaseDelayMs = baseDelayMs;
     }
 
     /**
@@ -996,8 +1140,11 @@ public class Go2RtcManager {
         shuttingDown.set(true);
         running.set(false);
 
-        if (monitorThread != null) {
-            monitorThread.interrupt();
+        // launchProcess() holds this lock and refuses once shuttingDown is set, so no restart can
+        // start a process after this point. The one monitor is told to stop as well.
+        Thread monitor = monitorThread;
+        if (monitor != null) {
+            monitor.interrupt();
         }
 
         if (process != null && process.isAlive()) {
@@ -1014,6 +1161,13 @@ public class Go2RtcManager {
                 Thread.currentThread().interrupt();
             }
             logger.info("go2rtc process stopped");
+        }
+        if (monitor != null) {
+            try {
+                monitor.join(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
 
         if (httpClient != null) {
