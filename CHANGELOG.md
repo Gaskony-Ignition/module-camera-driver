@@ -128,7 +128,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- At its 10,000-token cap the Perspective token store drops the tokens closest to expiry, not
+- Connection Browser Live View: a 2x2 grid now fits whole at 1366 x 640 with no page scroll.
+  The app used to grow to its content's height inside the gateway page, so the gateway page
+  scrolled (and the status bar went with it) instead of the module's own content area; it is
+  now exactly the height the gateway gives it. The toolbar moved into a one-row header, the
+  grid takes the height left (tiles are no longer fixed 16:9 boxes, so a larger window makes
+  them bigger), and the event log is a panel opened from the header's Events button. A 3x3 or
+  4x4 grid whose rows cannot all get 120 px scrolls inside the grid, not the page. The Manage
+  Groups button shows "Groups" (its accessible name is unchanged). the Perspective token store drops the tokens closest to expiry, not
   every token, so a burst of components cannot sign every other viewer out; its WARN is logged
   once each time the store fills, not on every token minted while it is full
   (`SessionTokenStoreTest` "atTheCapAnEarlierLiveTokenStillWorks", "capWarningIsLoggedOncePerEpisode").
@@ -193,6 +200,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README web screenshots recaptured at 1366 x 640 (the laptop size) on a throwaway 8.3.10
   gateway with synthetic cameras.
 - docs/TESTING.md: the Camera Grid browser-write test, and the 1366 x 640 capture size.
+- docs/TESTING.md: the Live View fit/scroll check (1366 x 640 and 1920 x 1080), the live check
+  of a camera name the URL encodes, and the build's `testDownloadGuard`; the Live View
+  screenshot recaptured with the new layout.
 - docs/architecture.html no longer describes removed features (API keys, lockout,
   `AuthenticationManager`, `ApiKeyStore`, `AccessControl`, the legacy alias type); its access
   node now shows `CameraAccess` and the camera token store.

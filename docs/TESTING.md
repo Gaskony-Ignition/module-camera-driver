@@ -117,6 +117,7 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | `GET /devices` never carries credentials | HTTP API | `tests/security.test.js` "/devices and the device status never carry credentials" | security |
 | `GET /device/:name/status` reports Running / Error with reason | HTTP API | `tests/devices.test.js` "right address and password ...", "wrong password ...", "wrong address ..." | devices |
 | `GET /device/:name/status` with a token for another camera, also via `?device=` | HTTP API | `tests/perspective.test.js` "the token is for this component's camera only" | perspective |
+| `GET /device/:name/status` for a camera whose name the path encodes (`Gate Cam (2)`): its token works however the path spells it, a spelling that decodes to another name is refused | HTTP API | `tests/perspective.test.js` "a camera whose name the URL encodes: its token opens /device/<encoded name>/status, and only that camera" (the gateway's real path decoding; unit: `CameraAccessTest` "pathCameraIsTheContextsNameParameter") | perspective |
 | `GET /device/:name/test` | HTTP API | `tests/devices.test.js` "Test connection route: per-method results with reasons" | devices |
 | `GET /logs/gateway`: Write only, CSRF token, module-only even with `moduleOnly=false` | HTTP API | `tests/security.test.js` "log route: administrator gets only this module's lines, even with moduleOnly=false" | security |
 | `GET /logs/gateway` refused to a caller with Read but not Write | HTTP API | `tests/security.test.js` "Ignition API tokens: Read lets a token view cameras but not read the log ..."; "security zone: ... not read the log" | security |
@@ -193,7 +194,8 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | PTZ pad absent for a camera without PTZ | Connection Browser | `tests/connection-browser.test.js` "Cameras: a camera without PTZ gets no PTZ pad" | connection-browser |
 | Live View: grid size select, keys 1-4 | Connection Browser | `tests/connection-browser.test.js` "Live View: grid size select and keys 1-4 change the grid" | connection-browser |
 | Live View: cell select, Play, Snapshot, Stream All, Stop All | Connection Browser | `tests/connection-browser.test.js` "Live View: cell select, Play, Snapshot; Stream All and Stop All" | connection-browser |
-| Live View: Snapshot All, events panel | Connection Browser | `tests/connection-browser.test.js` "Live View: Snapshot All opens each assigned cell's JPEG; the events panel records the actions" | connection-browser |
+| Live View: Snapshot All, events panel (opened and closed from the header) | Connection Browser | `tests/connection-browser.test.js` "Live View: Snapshot All opens each assigned cell's JPEG; the events panel records the actions" | connection-browser |
+| Live View layout: 2x2 fits whole at 1366 x 640 (every tile inside the viewport and its card, no page scroll, no inner scroll bar); at 1920 x 1080 the room goes to the tiles | Connection Browser | `tests/connection-browser.test.js` "Live View: at 1366x640 the 2x2 grid fits whole with no page or inner scroll; at 1920x1080 the room goes to the tiles" (in the gateway's own page, banners included) | connection-browser |
 | Manage Groups: create (button, Enter), rename, delete, kept after reload | Connection Browser | `tests/connection-browser.test.js` "Live View: Manage Groups creates (button and Enter), renames and deletes a group" | connection-browser |
 | Diagnostics: log lines, Refresh, Pause/Resume, Auto-scroll | Connection Browser | `tests/connection-browser.test.js` "Diagnostics: the administrator sees this module's log; Refresh, pause and auto-scroll work" | connection-browser |
 | Diagnostics: level filter | Connection Browser | `tests/connection-browser.test.js` "Diagnostics: the level filter shows only that level" | connection-browser |
@@ -205,6 +207,7 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Read StreamInfo of a URL-only camera (credentials removed) | OPC UA | `tests/opc.test.js` "OPC UA read: StreamInfo of a URL-only camera, with credentials removed from the URL" | opc |
 | `Status/ConnectionStatus` turns Error when the camera stops answering, Connected when back | OPC UA | `tests/opc.test.js` "OPC UA read: Status/ConnectionStatus turns Error when the camera stops answering, Connected when back" | opc |
 | Release run: the signer's certificate read from `certificates.p7b` (five forms); a module naming a licence refused | Test harness | `tests/unit/cert-fingerprint.test.js` "fingerprint from ..." (five tests), "a module that names a licence is refused ..." | harness |
+| Build: a pinned binary's download answered with an HTML page (bot check, captive portal) or other text fails "Download blocked", with no checksum-mismatch message and nothing at the shipped path | Build (Gradle) | `gateway/build.gradle.kts` task `testDownloadGuard` (run by `./gradlew test`): `fetchPinned` against a loopback HTTP server, with a real zip as the control | junit |
 | Unit level: access strategies, token store, CORS, rate limiter, credential encoding, ONVIF client and auth, go2rtc config, go2rtc restart monitor and output redaction | Gateway (JUnit) | `gateway/src/test/java/com/gaskony/camera/gateway/auth/SessionTokenStoreTest.java` and the other classes under gateway/src/test and common/src/test | junit |
 
 ## Suites
@@ -216,7 +219,7 @@ leave out `--release` and use the unsigned build).
 
 | Suite | Command |
 | ----- | ------- |
-| junit | `./gradlew test` |
+| junit | `./gradlew test` (also runs the build's `testDownloadGuard`) |
 | vitest | `./gradlew :web-ui:frontendTest` |
 | harness | `node --test tests/unit/cert-fingerprint.test.js` |
 | listeners | `node tests/run.js --release listeners` |

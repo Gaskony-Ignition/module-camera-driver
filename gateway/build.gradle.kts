@@ -398,6 +398,7 @@ val testDownloadGuard = tasks.register("testDownloadGuard") {
     }
 }
 
-tasks.named("check") {
+// Part of `./gradlew test` (the junit suite in docs/TESTING.md), so also of build and check.
+tasks.named("test") {
     dependsOn(testDownloadGuard)
 }
