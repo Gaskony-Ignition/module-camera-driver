@@ -103,7 +103,7 @@ had (findings 1 and 2).
 | 2 | README gate (screenshots) | **Partly**: see finding 2 | gate output above |
 | 3 | Token cap untested; WARN once per mint | **Fixed, break-checked** | With `TOKENS.clear()` restored, `atTheCapAnEarlierLiveTokenStillWorks` fails ("expected: 10000 but was: 3"). With the once-per-episode guard removed (`if (true)`), `capWarningIsLoggedOncePerEpisode` fails ("expected: 1 but was: 50"). |
 | 4 | `architecture.html` describes removed features | **Fixed** | No `AuthenticationManager`, `ApiKeyStore`, `AccessControl`, lockout or `LegacyCameraExtensionPoint` left in `docs/architecture.html`, `docs/ARCHITECTURE.md`, `CLAUDE.md`, `README.md` or `SECURITY.md`. The remaining "Basic auth" mentions are about go2rtc's loopback API and the cameras, which are correct. `CorsManager` still exists in the code, so its node is correct. |
-| 5 | Camera Grid browser-write path untested | **Fixed**, B4 break-check: see Runs | `tests/perspective.test.js:202` |
+| 5 | Camera Grid browser-write path untested | **Fixed, break-checked** (B4 fails it; see Runs) | `tests/perspective.test.js:202` |
 | 6 | `CameraAccess:65` decoded the path itself | **Fixed** | `CameraAccess.java:62` reads `ctx.getParameter("name")`, the same call as `DeviceApiHandler.java:132,207`. A disagreeing `?name=` or `?device=` still yields no camera. |
 | 7 | `CameraAccessTest` stubbed only `getParameterValues` | **Fixed, break-checked** | The test now uses a real `RequestContext`. With "path wins" (`if (fromPath != null) return fromPath;`), `disagreeingParametersNameNoCamera` fails ("expected: null but was: \"B\""). |
 
@@ -149,7 +149,13 @@ had (findings 1 and 2).
   mint, path wins over query. All three fail their named tests, as shown in the table.
 - **Live break-check B4** (browser-write flag ignored in `CameraComponentDelegate`; perspective
   suite, `TEST_PATTERN` over the "gets no token" tests and the signed-in control):
-  B4_RESULT
+  - The control "signed in: the viewer streams…" **passed**.
+  - The viewer's "a camera named by the browser gets no token…" **failed** ("timed out
+    waiting for Error to match /changed from the browser/").
+  - The new "Camera Grid: a camera named by the browser gets no token…" **failed** ("timed out
+    waiting for the gateway's refusal after the browser wrote cameras[1]").
+  - The grid test fails at its first wait, the refusal. Its later token check (no token opens
+    the browser-named camera) is covered by the builder's second break-check, not by mine.
 - **Gates:** `modules/readme-gate.sh` fails with one issue (finding 2). `modules/test-gate.sh`
   fails on the uncovered Designer row (finding 1); its "suite has not passed" lines are
   expected, because there are no signed passes here.
