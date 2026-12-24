@@ -226,5 +226,5 @@ leave out `--release` and use the unsigned build).
 | connection-browser | `node tests/run.js --release connection-browser` |
 | opc | `node tests/run.js --release opc` |
 
-Counts at 4.0.0 (review 8 fix): JUnit 539 (gateway and common), Vitest 60 in 9 files, harness 6,
-real-gateway 116 across the six suites (listeners 6, one of them the go2rtc restart check).
+Counts at 4.0.0 (review 9 fix): JUnit 541 (gateway and common), Vitest 60 in 9 files, harness 6,
+real-gateway 117 across the six suites (listeners 6, one of them the go2rtc restart check; perspective 21).
