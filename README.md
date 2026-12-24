@@ -29,7 +29,7 @@ needed (`scripts/demo-cameras.sh` in *How to use it* stands up two).
 **Cameras view** — the Connection Browser's device list: each device's status, its RTSP media
 profile and the Snapshot, Stream, Copy URI and Test connection actions.
 
-![Connection Browser Cameras view listing four synthetic camera devices](docs/images/camera-devices-list.png)
+![Connection Browser Cameras view: device cards for synthetic cameras, each Running, with their media profile and actions](docs/images/camera-devices-list.png)
 
 **Gateway Live View grid** — the Connection Browser's multi-camera grid, streaming four
 devices at once.

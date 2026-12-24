@@ -1,5 +1,5 @@
 // Recaptures the three web screenshots in docs/images on a kept test rig: four synthetic
-// camera devices on the rig's MediaMTX test patterns, a 1366x768 window at 2x.
+// camera devices on the rig's MediaMTX test patterns, a 1366x640 window (the workspace laptop size) at 2x.
 //
 //   KEEP_RIG=1 node tests/run.js listeners        # any suite: leaves the rig up
 //   node scripts/capture-readme-screenshots.js     # writes docs/images/*.png
@@ -39,7 +39,7 @@ function stamp(file) {
   }
   for (const [n] of CAMS) await t.until(async () => (await t.api(admin.ctx, 'GET', `${D}/device/${n}/status`)).json?.status === 'Running', 90000, `${n} Running`);
   const b = await t.getBrowser();
-  const ctx = await b.newContext({ viewport: { width: 1366, height: 768 }, deviceScaleFactor: 2 });
+  const ctx = await b.newContext({ viewport: { width: 1366, height: 640 }, deviceScaleFactor: 2 });
   await ctx.addCookies(await admin.ctx.cookies());
   const page = await ctx.newPage();
   // The unlicensed gateway's trial banner is gateway chrome, not the module: hide it.
@@ -96,7 +96,7 @@ function stamp(file) {
   await page.waitForTimeout(5000);
   // A fresh browser context (its own Perspective session), signed in with the login form.
   await ctx.close();
-  const pctx = await b.newContext({ viewport: { width: 1366, height: 768 }, deviceScaleFactor: 2 });
+  const pctx = await b.newContext({ viewport: { width: 1366, height: 640 }, deviceScaleFactor: 2 });
   const ppage = await pctx.newPage();
   await ppage.goto(`${t.GW}/data/perspective/client/CameraTest/c/viewer`, { waitUntil: 'domcontentloaded' });
   await ppage.getByRole('button', { name: 'Sign in' }).click();
