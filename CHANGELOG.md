@@ -188,6 +188,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- docs/architecture.html no longer describes removed features (API keys, lockout,
+  `AuthenticationManager`, `ApiKeyStore`, `AccessControl`, the legacy alias type); its access
+  node now shows `CameraAccess` and the camera token store.
 - SECURITY.md rewritten (4.0.0 security notes are above): threat model, ports and listeners, who may call what, hardening guide
   (VLAN, TLS, roles, reverse proxy), known limitations. It no longer describes Basic Auth,
   `?apiKey=`, per-user lockout or a localhost-only go2rtc, none of which existed.
