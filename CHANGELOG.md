@@ -80,6 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - go2rtc 1.9.4 → 1.11.0. ffmpeg pinned to named versions: 7.0.2 (Linux, johnvansickle
   static) and 9.1 (Windows, gyan.dev essentials).
+- The Linux ffmpeg 7.0.2 binaries (johnvansickle static builds, byte for byte the same files)
+  are now fetched from the imageio-ffmpeg 0.6.0 wheels on PyPI, not johnvansickle.com, which
+  sometimes answers with an HTML bot-check page and broke clean builds. Wheels and binaries
+  are both SHA-256 pinned; an HTML or other non-archive answer now fails the build with
+  "Download blocked" instead of a checksum mismatch.
 - One SSL/TLS validation setting governs every request to a camera (ONVIF, snapshots, MJPEG,
   auto-detection); auto-detection used to accept any certificate.
 - The device form's "Port" is now "ONVIF Port"; "MJPEG URL Override" is "MJPEG URL".

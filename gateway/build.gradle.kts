@@ -92,11 +92,14 @@ dependencies {
 //   go2rtc 1.11.0  - GitHub release v1.11.0 (the release GitHub marks Latest).
 //                    The release publishes no checksum file; the digests below
 //                    were taken from the release assets over TLS.
-//   ffmpeg 7.0.2   - johnvansickle.com static GPL builds. The MD5 the site
-//                    publishes for each tarball was checked before recording
-//                    the SHA-256 here. The site keeps only its current release
-//                    under releases/, so when it moves past 7.0.2 this download
-//                    fails and the pin must be bumped deliberately.
+//   ffmpeg 7.0.2   - johnvansickle.com static GPL builds, byte for byte (the
+//                    extracted binaries hash e7e7fb30... and 6bb182d0..., the
+//                    same files the johnvansickle 7.0.2 tarballs hold), fetched
+//                    from the imageio-ffmpeg 0.6.0 Linux wheels on PyPI
+//                    (24/12/2026). johnvansickle.com intermittently answers
+//                    with an HTML bot-check page instead of the tarball, which
+//                    broke clean builds; PyPI files never change once uploaded,
+//                    and the wheel SHA-256 below is the one PyPI publishes.
 //   ffmpeg 9.1     - gyan.dev "essentials" GPL build for Windows, from the
 //                    GyanD/codexffmpeg GitHub release 9.1; matches the SHA-256
 //                    gyan.dev publishes beside the file.
@@ -134,12 +137,14 @@ val go2rtcBinaries = listOf(
 )
 val ffmpegBinaries = listOf(
     PinnedBinary("ffmpeg_linux_amd64",
-        "https://johnvansickle.com/ffmpeg/releases/ffmpeg-$ffmpegLinuxVersion-amd64-static.tar.xz",
-        "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67", "ffmpeg",
+        "https://files.pythonhosted.org/packages/a0/2d/43c8522a2038e9d0e7dbdf3a61195ecc31ca576fb1527a528c877e87d973/imageio_ffmpeg-0.6.0-py3-none-manylinux2014_x86_64.whl",
+        "c7e46fcec401dd990405049d2e2f475e2b397779df2519b544b8aab515195282",
+        "ffmpeg-linux-x86_64-v$ffmpegLinuxVersion",
         "e7e7fb30477f717e6f55f9180a70386c62677ef8a4d4d1a5d948f4098aa3eb99"),
     PinnedBinary("ffmpeg_linux_arm64",
-        "https://johnvansickle.com/ffmpeg/releases/ffmpeg-$ffmpegLinuxVersion-arm64-static.tar.xz",
-        "f4149bb2b0784e30e99bdda85471c9b5930d3402014e934a5098b41d0f7201b1", "ffmpeg",
+        "https://files.pythonhosted.org/packages/33/e7/1925bfbc563c39c1d2e82501d8372734a5c725e53ac3b31b4c2d081e895b/imageio_ffmpeg-0.6.0-py3-none-manylinux2014_aarch64.whl",
+        "1d47bebd83d2c5fc770720d211855f208af8a596c82d17730aa51e815cdee6dc",
+        "ffmpeg-linux-aarch64-v$ffmpegLinuxVersion",
         "6bb182d0d75d23028db82e9e4f723ca69b853d055698486e6984ddb2c06fb8ce"),
     PinnedBinary("ffmpeg_windows_amd64.exe",
         "https://github.com/GyanD/codexffmpeg/releases/download/$ffmpegWindowsVersion/ffmpeg-$ffmpegWindowsVersion-essentials_build.zip",
@@ -154,6 +159,32 @@ fun sha256Of(f: File): String {
         while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
     }
     return md.digest().joinToString("") { "%02x".format(it) }
+}
+
+/**
+ * Fails with a "download blocked" message when [archive] is not the kind of file [b] names
+ * (a zip/wheel, an xz tarball, or an ELF/PE executable) but an HTML or other text page: a
+ * mirror's bot check or a captive portal answers 200 with a page, which would otherwise be
+ * reported as a bare checksum mismatch.
+ */
+fun checkLooksLikeArchive(b: PinnedBinary, archive: File) {
+    val head = ByteArray(512)
+    val n = archive.inputStream().use { it.read(head) }.coerceAtLeast(0)
+    fun startsWith(vararg magic: Int) = n >= magic.size && magic.indices.all { (head[it].toInt() and 0xff) == magic[it] }
+    val name = archive.name
+    val ok = when {
+        name.endsWith(".zip") || name.endsWith(".whl") -> startsWith(0x50, 0x4b, 0x03, 0x04)
+        name.endsWith(".tar.xz") -> startsWith(0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00)
+        name.endsWith(".exe") -> startsWith(0x4d, 0x5a)
+        else -> startsWith(0x7f, 0x45, 0x4c, 0x46) || startsWith(0x4d, 0x5a)
+    }
+    if (ok) return
+    val text = String(head, 0, n, Charsets.ISO_8859_1)
+    val looksHtml = Regex("(?i)<!doctype html|<html|<head|<body|<script").containsMatchIn(text)
+    throw GradleException("Download blocked for ${b.shipped}: ${b.url} answered with " +
+        (if (looksHtml) "an HTML page (a bot check, login or captive portal?)" else "something that is not the expected archive") +
+        " instead of the pinned file ($n bytes read, starting \"${text.take(80).replace(Regex("\\s+"), " ")}\"). " +
+        "Nothing was bundled; retry from a network that reaches the host directly.")
 }
 
 /**
@@ -179,6 +210,7 @@ fun fetchPinned(b: PinnedBinary, outDir: File, sub: String) {
         } catch (e: Exception) {
             throw GradleException("Download failed for ${b.shipped} from ${b.url}: ${e.message}", e)
         }
+        checkLooksLikeArchive(b, archive)
         val got = sha256Of(archive)
         if (!got.equals(b.sha256, ignoreCase = true)) {
             throw GradleException("SHA-256 mismatch for ${b.url}\n  expected ${b.sha256}\n  got      $got\n" +
@@ -186,7 +218,7 @@ fun fetchPinned(b: PinnedBinary, outDir: File, sub: String) {
         }
         val produced: File = when {
             b.extract == null -> archive
-            archive.name.endsWith(".zip") -> {
+            archive.name.endsWith(".zip") || archive.name.endsWith(".whl") -> {
                 ant.invokeMethod("unzip", mapOf("src" to archive, "dest" to work))
                 work.walkTopDown().firstOrNull { it.isFile && it.name == b.extract }
                     ?: throw GradleException("${b.extract} not found inside ${archive.name}")

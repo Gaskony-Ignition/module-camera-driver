@@ -9,7 +9,7 @@ into the module at `licenses/` inside `gateway-<version>.jar`.
 | Component | Version | Platforms | Licence | Where it comes from |
 |---|---|---|---|---|
 | go2rtc | 1.11.0 | Linux amd64, Linux arm64, Windows amd64 | MIT ([licenses/go2rtc-MIT.txt](licenses/go2rtc-MIT.txt)) | <https://github.com/AlexxIT/go2rtc/releases/tag/v1.11.0> |
-| FFmpeg (static build) | 7.0.2 | Linux amd64, Linux arm64 | GPL version 3 or later ([licenses/GPL-3.0.txt](licenses/GPL-3.0.txt)) | <https://johnvansickle.com/ffmpeg/> (built `--enable-gpl --enable-version3`) |
+| FFmpeg (static build) | 7.0.2 | Linux amd64, Linux arm64 | GPL version 3 or later ([licenses/GPL-3.0.txt](licenses/GPL-3.0.txt)) | <https://johnvansickle.com/ffmpeg/> (built `--enable-gpl --enable-version3`); the build takes the identical binaries from the imageio-ffmpeg 0.6.0 Linux wheels on PyPI (<https://pypi.org/project/imageio-ffmpeg/0.6.0/>) |
 | FFmpeg ("essentials" build) | 9.1 | Windows amd64 | GPL version 3 or later ([licenses/GPL-3.0.txt](licenses/GPL-3.0.txt)) | <https://www.gyan.dev/ffmpeg/builds/>, file from <https://github.com/GyanD/codexffmpeg/releases/tag/9.1> |
 
 Each file is pinned by SHA-256 in `gateway/build.gradle.kts`; the build fails if a download fails
