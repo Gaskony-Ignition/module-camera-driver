@@ -121,9 +121,7 @@ async function createDevice(pg, name, over = {}) {
 async function editDevice(pg, name, over) {
   const row = await deviceRow(pg, name);
   await row.waitFor({ timeout: 30000 });
-  await row.locator('button[aria-label=show-more-button]').click();
-  await pg.locator('[role=menu] li .menu-item-copy').first().waitFor({ state: 'visible' });
-  await pg.locator('[role=menu] li[data-label=Edit] .menu-item-copy').click({ force: true });
+  await clickRowMenuItem(pg, row, 'Edit');
   await pg.locator('#ip-address-input').waitFor({ timeout: 30000 });
   const ids = { ip: 'ip-address-input', port: 'port-input', user: 'username-input', timeout: 'timeout-input',
     rtspUrl: 'rtsp-url-input', snapshotUrl: 'snapshot-url-input', mjpegUrl: 'mjpeg-url-input', poll: 'poll-interval-input' };
@@ -148,9 +146,25 @@ async function editDevice(pg, name, over) {
 // The SSL/TLS Validation Mode select: 'Strict' or 'Insecure'.
 // A device's row in the gateway's device list. The list shows 20 rows a page, so it is filtered
 // to the name first (its own search box): a row on another page is not "missing".
+//
+// The search is done by the gateway (a list request with ?search=) about half a second after
+// typing, and the grid then re-renders its rows. The row was already there in the unfiltered
+// list, so returning at once let a caller click a row node that was about to be replaced (its
+// menu then never opened, or closed). Return only once the filtered answer is what the grid
+// shows: its rows are exactly the names the gateway sent back for this search.
 async function deviceRow(pg, name) {
   await openDevices(pg);
+  const filtered = pg.waitForResponse((r) => r.url().includes('/data/api/v1/resources/list/com.inductiveautomation.opcua/device')
+    && new URL(r.url()).searchParams.get('search') === name && r.request().method() === 'GET', { timeout: 30000 });
   await pg.locator('#device-connection-data-grid-global-search').fill(name);
+  const res = await filtered;
+  if (res.status() !== 200) throw new Error(`device search for ${name}: HTTP ${res.status()}`);
+  const body = await res.json();
+  const names = (body.items || []).map((i) => i.name).sort();
+  await pg.waitForFunction((want) => {
+    const shown = [...document.querySelectorAll('div.ia-data-grid-row[data-row-id]')].map((r) => r.dataset.rowId).filter(Boolean).sort();
+    return JSON.stringify(shown) === JSON.stringify(want);
+  }, names, { timeout: 30000 });
   return pg.locator(`div.ia-data-grid-row[data-row-id="${name}"]`);
 }
 // Whether the gateway has a device of that name, from its own configuration API.
@@ -165,13 +179,30 @@ async function chooseTls(pg, mode) {
   await pg.getByRole('option', { name: new RegExp('^' + mode) }).click();
 }
 
+// Opens a device row's "more" menu and clicks one of its items. MUI opens the menu with a Grow
+// transition (about 0.3 s, longer on a loaded machine): the paper fades in from opacity 0 and
+// scales up from 75%, so every item slides down as it opens (Delete moves ~130 px). Playwright
+// calls an opacity-0 element visible, and a click forced at the box measured during the
+// transition lands on whatever is there by the time it is dispatched: another item or the
+// backdrop, so the confirm dialog never opened. Wait until the transition is over (no running
+// animations, fully opaque, no transform), then click the item normally.
+async function clickRowMenuItem(pg, row, label) {
+  await row.locator('button[aria-label=show-more-button]').click();
+  await pg.locator('[role=menu]').waitFor({ state: 'attached' });
+  await pg.waitForFunction(() => {
+    const paper = document.querySelector('[role=menu]')?.closest('.MuiPaper-root');
+    if (!paper) return false;
+    const cs = getComputedStyle(paper);
+    return paper.getAnimations().length === 0 && cs.opacity === '1' && (cs.transform === 'none' || cs.transform === 'matrix(1, 0, 0, 1, 0, 0)');
+  }, null, { timeout: 30000 });
+  await pg.locator(`[role=menu] li[data-label="${label}"]`).click();
+}
+
 // What the SSL/TLS Validation Mode select shows when a saved device's editor opens.
 async function shownTls(pg, name) {
   const row = await deviceRow(pg, name);
   await row.waitFor({ timeout: 30000 });
-  await row.locator('button[aria-label=show-more-button]').click();
-  await pg.locator('[role=menu] li .menu-item-copy').first().waitFor({ state: 'visible' });
-  await pg.locator('[role=menu] li[data-label=Edit] .menu-item-copy').click({ force: true });
+  await clickRowMenuItem(pg, row, 'Edit');
   const shown = (await pg.locator('#ssl-validation-mode-input').innerText()).trim();
   await pg.getByRole('button', { name: 'Cancel' }).last().click();
   return shown;
@@ -191,11 +222,7 @@ async function deleteDevice(pg, name) {
   if (!(await deviceExists(pg, name))) return;
   const row = await deviceRow(pg, name);
   await row.waitFor({ timeout: 30000 });
-  await row.locator('button[aria-label=show-more-button]').click();
-  // The grid re-renders as device statuses change, which keeps the menu "unstable" for
-  // Playwright; the menu item itself is fixed once its popover has opened.
-  await pg.locator('[role=menu] li .menu-item-copy').first().waitFor({ state: 'visible' });
-  await pg.locator('[role=menu] li[data-label=Delete] .menu-item-copy').click({ force: true });
+  await clickRowMenuItem(pg, row, 'Delete');
   await pg.locator('.MuiModal-root').getByRole('button', { name: 'Delete', exact: true }).click();
   await row.waitFor({ state: 'detached', timeout: 30000 });
   if (await deviceExists(pg, name)) throw new Error(`${name} is still configured after Delete`);

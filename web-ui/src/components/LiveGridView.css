@@ -4,28 +4,13 @@
    ========================================================================== */
 
 .app-wrapper .live-grid-view {
+  /* Exactly the content area's height: the grid takes what the header leaves, so a 2x2 grid
+     fits whole at 1366 x 640 and a larger window gives the room to the tiles. */
+  --grid-row-min: 120px;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-
-/* Toolbar card */
-.app-wrapper .grid-toolbar-card {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
-  padding: 16px;
-}
-
-.app-wrapper .grid-toolbar {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.app-wrapper .grid-toolbar-spacer {
-  flex: 1;
+  gap: 12px;
 }
 
 .app-wrapper .grid-select {
@@ -44,16 +29,24 @@
 
 /* Grid container card */
 .app-wrapper .grid-container-card {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  /* Only a grid whose rows cannot all get --grid-row-min (3x3 or 4x4 on a small screen)
+     scrolls, and only here: the page itself never does. */
+  overflow-y: auto;
   background: var(--bg-secondary);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
-  padding: 16px;
+  padding: 8px;
 }
 
 /* Camera grid container */
 .app-wrapper .camera-grid {
   display: grid;
   gap: 8px;
+  height: 100%;
+  grid-auto-rows: minmax(var(--grid-row-min), 1fr);
 }
 
 .app-wrapper .camera-grid.grid-1x1 { grid-template-columns: 1fr; }
@@ -68,7 +61,7 @@
   border-radius: var(--radius-md);
   overflow: hidden;
   position: relative;
-  aspect-ratio: 16 / 9;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   transition: border-color var(--transition-fast);
@@ -241,17 +234,45 @@
   z-index: 3;
 }
 
-/* Event log below grid */
+/* Event log: a panel over the grid's right side, opened from the header */
 .app-wrapper .grid-event-log {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  width: min(380px, calc(100% - 16px));
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
   padding: 10px 14px;
-  max-height: 150px;
+}
+
+.app-wrapper .grid-events-body {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
 }
 
+.app-wrapper .grid-event-log-close {
+  background: none;
+  border: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 3px;
+  display: flex;
+}
+
+.app-wrapper .grid-event-log-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+
 .app-wrapper .grid-event-log-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-tertiary);

@@ -55,3 +55,17 @@
   vertical-align: middle;
 }
 
+
+/* Compact: one slim row whose right side carries the view's toolbar (Live View), so the
+   content below gets the height at 1366 x 640. The right side wraps on narrow screens. */
+.app-wrapper .page-header.page-header-compact {
+  padding: 6px 12px;
+  margin-bottom: 0;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.app-wrapper .page-header-compact .page-header-left { gap: 10px; }
+.app-wrapper .page-header-compact h2 { font-size: 16px; white-space: nowrap; }
+.app-wrapper .page-header-compact .page-header-right { flex-wrap: wrap; gap: 6px; }

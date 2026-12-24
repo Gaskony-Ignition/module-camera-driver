@@ -1,4 +1,10 @@
 import java.security.MessageDigest
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import com.sun.net.httpserver.HttpServer
 
 plugins {
     `java-library`
@@ -335,4 +341,63 @@ tasks.jacocoTestCoverageVerification {
 
 tasks.named("check") {
     dependsOn(tasks.jacocoTestCoverageVerification)
+}
+
+// The "Download blocked" guard, tested for real: fetchPinned is pointed at a loopback HTTP
+// server that answers 200 with a bot-check HTML page, then with plain text, then with a real
+// zip. The first two must fail with "Download blocked" and leave nothing at the shipped path
+// (no checksum-mismatch message); the zip is the control that the server and fetch path work.
+val testDownloadGuard = tasks.register("testDownloadGuard") {
+    description = "Checks that fetchPinned refuses an HTML or text answer with a 'Download blocked' message"
+    group = "verification"
+    val workDir = layout.buildDirectory.dir("download-guard-test")
+    outputs.upToDateWhen { false }
+    doLast {
+        val zipBytes = ByteArrayOutputStream().also { bos ->
+            ZipOutputStream(bos).use { z ->
+                z.putNextEntry(ZipEntry("bin/tool"))
+                z.write("#!/bin/sh\necho ok\n".toByteArray())
+                z.closeEntry()
+            }
+        }.toByteArray()
+        val toolSha = MessageDigest.getInstance("SHA-256").digest("#!/bin/sh\necho ok\n".toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val zipSha = MessageDigest.getInstance("SHA-256").digest(zipBytes).joinToString("") { "%02x".format(it) }
+        val pages = mapOf(
+            "/bot/tool.whl" to "<!DOCTYPE html><html><head><title>Just a moment</title></head><body>Please wait while your request is being verified</body></html>".toByteArray(),
+            "/text/tool.tar.xz" to "Service temporarily unavailable, try again later\n".toByteArray(),
+            "/real/tool.zip" to zipBytes,
+        )
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        server.createContext("/") { ex ->
+            val body = pages[ex.requestURI.path]
+            if (body == null) { ex.sendResponseHeaders(404, -1) } else {
+                ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.use { it.write(body) }
+            }
+            ex.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val out = workDir.get().asFile.apply { deleteRecursively(); mkdirs() }
+            fun pin(path: String, sha: String) = PinnedBinary("tool", base + path, sha, "tool", toolSha)
+            for ((path, expect) in listOf("/bot/tool.whl" to "an HTML page", "/text/tool.tar.xz" to "not the expected archive")) {
+                val msg = try { fetchPinned(pin(path, "0".repeat(64)), out, "g"); null } catch (e: GradleException) { e.message ?: "" }
+                    ?: throw GradleException("testDownloadGuard: $path was accepted")
+                if (!msg.startsWith("Download blocked for tool: $base$path answered with") || !msg.contains(expect) || msg.contains("SHA-256 mismatch")) {
+                    throw GradleException("testDownloadGuard: wrong failure for $path: $msg")
+                }
+                if (File(out, "g/tool").exists() || File(out, "g/tool.part").exists()) throw GradleException("testDownloadGuard: $path left a file at the shipped path")
+            }
+            fetchPinned(pin("/real/tool.zip", zipSha), out, "g")
+            if (!File(out, "g/tool").isFile) throw GradleException("testDownloadGuard: the control zip was not unpacked")
+            logger.lifecycle("testDownloadGuard: HTML and text answers blocked, control zip unpacked")
+        } finally {
+            server.stop(0)
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(testDownloadGuard)
 }

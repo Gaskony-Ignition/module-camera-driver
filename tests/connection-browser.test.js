@@ -189,6 +189,69 @@ test('Live View: grid size select and keys 1-4 change the grid', async () => {
   await t.until(async () => (await cells()) === 4, 5000, '4 cells');
 });
 
+// The workspace's laptop-first rule: at 1366 x 640 the 2x2 Live View shows every tile whole, the
+// page does not scroll and nothing scrolls inside it; at 1920 x 1080 the extra room goes to the
+// tiles. Measured in the gateway's own page (its header, nav and banners included).
+async function liveViewLayout() {
+  return page.evaluate(() => {
+    const r = (e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, width: b.width, height: b.height }; };
+    const grid = document.querySelector('.app-wrapper .camera-grid');
+    const card = document.querySelector('.app-wrapper .grid-container-card');
+    const content = document.querySelector('.app-wrapper .content-area');
+    // Anything that would show a scroll bar: overflow auto/scroll with more content than room.
+    const scrolling = [...document.querySelectorAll('*')].filter((e) => {
+      const cs = getComputedStyle(e);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      return (/(auto|scroll)/.test(cs.overflowY) && e.scrollHeight > e.clientHeight + 1)
+        || (/(auto|scroll)/.test(cs.overflowX) && e.scrollWidth > e.clientWidth + 1);
+    }).map((e) => `${e.tagName.toLowerCase()}.${String(e.className).split(' ').join('.')} (${e.scrollHeight}/${e.clientHeight})`);
+    const root = document.scrollingElement;
+    return {
+      viewport: { width: innerWidth, height: innerHeight },
+      pageScrolls: root.scrollHeight > root.clientHeight + 1 || root.scrollWidth > root.clientWidth + 1,
+      scrolling,
+      grid: r(grid), card: r(card), content: r(content),
+      cells: [...document.querySelectorAll('.app-wrapper .grid-cell')].map((c) => ({
+        box: r(c), header: r(c.querySelector('.grid-cell-header')), body: r(c.querySelector('.grid-cell-body')),
+      })),
+    };
+  });
+}
+function assertFits(l, label) {
+  assert.strictEqual(l.pageScrolls, false, `${label}: the page scrolls`);
+  assert.deepStrictEqual(l.scrolling, [], `${label}: scroll bars inside the page`);
+  assert.ok(l.grid.bottom <= l.viewport.height, `${label}: grid bottom ${l.grid.bottom} below the viewport (${l.viewport.height})`);
+  assert.ok(l.grid.bottom <= l.content.bottom && l.grid.bottom <= l.card.bottom, `${label}: grid bottom ${l.grid.bottom} past its card (${l.card.bottom}) or the content area (${l.content.bottom})`);
+  assert.strictEqual(l.cells.length, 4, `${label}: ${l.cells.length} tiles`);
+  for (const [i, c] of l.cells.entries()) {
+    const inside = c.box.top >= l.card.top && c.box.bottom <= l.card.bottom && c.box.left >= l.card.left && c.box.right <= l.card.right
+      && c.box.bottom <= l.viewport.height && c.box.right <= l.viewport.width;
+    assert.ok(inside, `${label}: tile ${i + 1} is cut (${JSON.stringify(c.box)}, card ${JSON.stringify(l.card)})`);
+    // Complete: its header and a picture area, not just a sliver.
+    assert.ok(c.header.height >= 24 && c.body.height >= 120 && c.body.width >= 200, `${label}: tile ${i + 1} too small: header ${c.header.height}, picture ${c.body.width}x${c.body.height}`);
+  }
+}
+
+test('Live View: at 1366x640 the 2x2 grid fits whole with no page or inner scroll; at 1920x1080 the room goes to the tiles', async () => {
+  await view('Live View');
+  await page.getByTitle('Grid size').selectOption('2x2');
+  await t.until(async () => (await page.getByLabel('Select camera').count()) === 4, 5000, '4 cells');
+  try {
+    await page.setViewportSize({ width: 1366, height: 640 });
+    await t.sleep(500);
+    const small = await liveViewLayout();
+    assertFits(small, '1366x640');
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await t.sleep(500);
+    const big = await liveViewLayout();
+    assertFits(big, '1920x1080');
+    assert.ok(big.cells[0].body.height > small.cells[0].body.height * 1.5 && big.cells[0].body.width > small.cells[0].body.width * 1.3,
+      `the larger window did not go to the tiles: ${small.cells[0].body.width}x${small.cells[0].body.height} -> ${big.cells[0].body.width}x${big.cells[0].body.height}`);
+  } finally {
+    await page.setViewportSize(t.VIEWPORT);
+  }
+});
+
 test('Live View: cell select, Play, Snapshot; Stream All and Stop All', async () => {
   await page.getByLabel('Select camera').first().selectOption(PTZ);
   await page.getByRole('button', { name: 'Play stream' }).first().click();
@@ -232,8 +295,14 @@ test('Live View: Snapshot All opens each assigned cell\'s JPEG; the events panel
   } finally {
     admin.ctx.off('page', onPage);
   }
-  // Newest first: Snapshot All, then the two assignments.
+  // Newest first: Snapshot All, then the two assignments. The log is a panel opened from the header.
+  const toggle = page.getByRole('button', { name: /^Events/ });
+  await toggle.click();
+  assert.strictEqual(await toggle.getAttribute('aria-expanded'), 'true');
+  await page.getByRole('region', { name: 'Events' }).waitFor();
   const events = await page.locator('.grid-event').allInnerTexts();
+  await page.getByRole('button', { name: 'Close events' }).click();
+  await page.getByRole('region', { name: 'Events' }).waitFor({ state: 'detached' });
   assert.match(events[0], /All\s*Snapshot All captured/);
   assert.ok(events.some((e) => e.includes(PLAIN) && /assigned to cell 2/.test(e)), events.slice(0, 4).join(' | '));
   assert.ok(events.some((e) => e.includes(PTZ) && /assigned to cell 1/.test(e)), events.slice(0, 4).join(' | '));

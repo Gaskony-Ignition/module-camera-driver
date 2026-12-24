@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Grid2x2, PlayCircle, Square, Camera, Settings } from 'lucide-react'
+import { Grid2x2, PlayCircle, Square, Camera, Settings, ListOrdered, X } from 'lucide-react'
 import PageHeader from './PageHeader'
 import GridCell, { GridBulkCommand } from './GridCell'
 import GridGroupModal from './GridGroupModal'
@@ -67,6 +67,9 @@ function LiveGridView() {
     }
   })
   const [modalOpen, setModalOpen] = useState(false)
+  // The event log is a panel over the grid, opened from the header: below the grid it took
+  // the height the second row of tiles needs at 1366 x 640.
+  const [eventsOpen, setEventsOpen] = useState(false)
 
   const eventsRef = useRef(events)
   eventsRef.current = events
@@ -308,55 +311,62 @@ function LiveGridView() {
 
   return (
     <div className="live-grid-view">
-      <PageHeader icon={Grid2x2} title="Live View" subtitle="Multi-camera grid display" />
+      <PageHeader icon={Grid2x2} title="Live View" subtitle="Multi-camera grid display" compact>
+        <select
+          className="grid-select"
+          value={gridSize}
+          onChange={(e) => changeGridSize(e.target.value as GridSize)}
+          title="Grid size"
+        >
+          {GRID_SIZES.map(s => (
+            <option key={s} value={s}>{s}</option>
+          ))}
+        </select>
+        <select
+          className="grid-select"
+          value={activeGroup}
+          onChange={(e) => switchGroup(e.target.value)}
+          title="Camera group"
+        >
+          <option value={DEFAULT_GROUP_ID}>All Cameras</option>
+          {groupKeys.map(k => (
+            <option key={k} value={k}>{groups[k].name || k}</option>
+          ))}
+        </select>
+        <button className="btn btn-sm btn-ghost" onClick={streamAll}>
+          <PlayCircle size={14} />
+          Stream All
+        </button>
+        <button className="btn btn-sm btn-ghost" onClick={stopAll}>
+          <Square size={14} />
+          Stop All
+        </button>
+        <button className="btn btn-sm btn-ghost" onClick={snapshotAll}>
+          <Camera size={14} />
+          Snapshot All
+        </button>
+        {/* Visible "Groups" so the header stays one row at 1366 px; the name keeps its words. */}
+        <button className="btn btn-sm btn-ghost" onClick={() => setModalOpen(true)} aria-label="Manage Groups" title="Manage Groups">
+          <Settings size={14} />
+          Groups
+        </button>
+        <button
+          className="btn btn-sm btn-ghost"
+          onClick={() => setEventsOpen(o => !o)}
+          aria-expanded={eventsOpen}
+          aria-controls="grid-event-log"
+        >
+          <ListOrdered size={14} />
+          Events{events.length > 0 ? ` (${Math.min(events.length, DISPLAY_EVENTS)})` : ''}
+        </button>
+      </PageHeader>
 
-      {/* Toolbar card */}
-      <div className="grid-toolbar-card">
-        <div className="grid-toolbar">
-          <select
-            className="grid-select"
-            value={gridSize}
-            onChange={(e) => changeGridSize(e.target.value as GridSize)}
-            title="Grid size"
-          >
-            {GRID_SIZES.map(s => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
-          <select
-            className="grid-select"
-            value={activeGroup}
-            onChange={(e) => switchGroup(e.target.value)}
-            title="Camera group"
-          >
-            <option value={DEFAULT_GROUP_ID}>All Cameras</option>
-            {groupKeys.map(k => (
-              <option key={k} value={k}>{groups[k].name || k}</option>
-            ))}
-          </select>
-          <button className="btn btn-sm btn-ghost" onClick={streamAll}>
-            <PlayCircle size={14} />
-            Stream All
-          </button>
-          <button className="btn btn-sm btn-ghost" onClick={stopAll}>
-            <Square size={14} />
-            Stop All
-          </button>
-          <button className="btn btn-sm btn-ghost" onClick={snapshotAll}>
-            <Camera size={14} />
-            Snapshot All
-          </button>
-          <div className="grid-toolbar-spacer" />
-          <button className="btn btn-sm btn-ghost" onClick={() => setModalOpen(true)}>
-            <Settings size={14} />
-            Manage Groups
-          </button>
-        </div>
-      </div>
-
-      {/* Camera grid */}
+      {/* Camera grid: takes all the height left, so the tiles grow with the window */}
       <div className="grid-container-card">
-        <div className={`camera-grid grid-${gridSize}`}>
+        <div
+          className={`camera-grid grid-${gridSize}`}
+          style={{ gridTemplateRows: `repeat(${dim.rows}, minmax(var(--grid-row-min), 1fr))` }}
+        >
           {Array.from({ length: totalCells }, (_, i) => (
             <GridCell
               key={`${activeGroup}-${gridSize}-${i}`}
@@ -369,24 +379,31 @@ function LiveGridView() {
             />
           ))}
         </div>
-      </div>
 
-      {/* Event log */}
-      <div className="grid-event-log">
-        <div className="grid-event-log-title">Events</div>
-        <div className="grid-events-body">
-          {events.length === 0 ? (
-            <span className="grid-events-empty">No events yet</span>
-          ) : (
-            events.slice(0, DISPLAY_EVENTS).map((ev, idx) => (
-              <div key={idx} className="grid-event">
-                <span className="grid-event-time">{ev.time}</span>
-                <span className="grid-event-camera">{ev.camera}</span>
-                {ev.message}
-              </div>
-            ))
-          )}
-        </div>
+        {/* Event log, over the grid's right side */}
+        {eventsOpen && (
+          <section id="grid-event-log" className="grid-event-log" aria-label="Events">
+            <div className="grid-event-log-title">
+              <span>Events</span>
+              <button className="grid-event-log-close" onClick={() => setEventsOpen(false)} aria-label="Close events" title="Close events">
+                <X size={14} />
+              </button>
+            </div>
+            <div className="grid-events-body">
+              {events.length === 0 ? (
+                <span className="grid-events-empty">No events yet</span>
+              ) : (
+                events.slice(0, DISPLAY_EVENTS).map((ev, idx) => (
+                  <div key={idx} className="grid-event">
+                    <span className="grid-event-time">{ev.time}</span>
+                    <span className="grid-event-camera">{ev.camera}</span>
+                    {ev.message}
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Group create modal */}
