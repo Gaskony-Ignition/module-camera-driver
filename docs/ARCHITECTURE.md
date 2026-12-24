@@ -384,8 +384,12 @@ graph LR
 - **go2rtc's API listens on `127.0.0.1:1984` only**, with Basic authentication even for local callers; RTSP and SRTP are off. Only WebRTC media (8555) faces the network. All other access goes through the `/data/camera-driver/*` routes, each checked by the gateway (SECURITY.md).
 - **Streams are registered dynamically.** When a Camera device finds its RTSP URL it calls
   `addStream(deviceName, url)`; go2rtc then serves that camera by name.
-- **It self-heals.** A monitor thread restarts go2rtc up to 5 times with exponential backoff if the
-  process dies.
+- **It self-heals.** One monitor thread restarts go2rtc up to 5 times with exponential backoff if
+  the process dies (the count resets once a process has run for 60 s). The monitor does every
+  restart itself, so there is never a second monitor or a second go2rtc, and no restart starts
+  once `stop()` has begun. Each unexpected exit is logged at WARN with go2rtc's last 20 output
+  lines (credentials removed), the start of a panic or crash dump first; go2rtc itself logs at
+  `warn`, so a process that was simply killed leaves none.
 - **Format choice:** MP4 is native (no ffmpeg needed); MJPEG and single-frame snapshots need ffmpeg.
   If ffmpeg/go2rtc are unavailable, the module falls back to the camera's direct MJPEG/snapshot URLs.
 

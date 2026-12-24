@@ -158,6 +158,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stopped, and streams that belong to no running camera are removed whenever a camera starts
   or stops.
   Its log no longer goes on to say "Camera ... started" for a device that has gone.
+- **Each go2rtc restart added one more monitor thread**, so after go2rtc had exited once, its
+  next exit started one go2rtc per monitor (2, then 4), each holding the camera streams, and
+  `stop()` reached only the last one. There is now exactly one monitor, which does every
+  restart; no restart can start once the module is stopping, so stopping leaves no go2rtc
+  running.
+- **Why go2rtc exited was lost**: its output was logged only at DEBUG. When go2rtc exits other
+  than at shutdown, the WARN now carries its last 20 output lines, with the start of a Go
+  panic, fatal error or crash dump first. User names and passwords in URLs, credential query
+  parameters and the go2rtc API password are removed from those lines; `go2rtc.yaml` is never
+  logged.
 - The Connection Browser's Dedicated Page button was announced as "Open dedicated full-page
   view", not the "Dedicated Page" it shows (WCAG 2.5.3 Label in Name); its accessible name now
   starts with the visible text.

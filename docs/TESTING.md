@@ -135,6 +135,7 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | From the LAN: 1984, 8554, 8443 closed; RTSP DESCRIBE gets no stream | go2rtc | `tests/listeners.test.js` "from the LAN, go2rtc API, RTSP and SRTP ports are closed", "from the LAN, an RTSP DESCRIBE ..." | listeners |
 | On the host: go2rtc API refuses no/wrong credentials; `/api/config` does not exist | go2rtc | `tests/listeners.test.js` "on the gateway host, the go2rtc API refuses callers without its credentials" | listeners |
 | `go2rtc.yaml` readable by its owner only | go2rtc | `tests/listeners.test.js` "go2rtc.yaml, which holds the API password, is readable by its owner only" | listeners |
+| go2rtc exits by itself, twice: exactly one go2rtc is started again each time, it holds the API port, the stream plays; each exit is logged at WARN with go2rtc's last output (the head of a crash dump first), and no camera or go2rtc API password reaches the log | go2rtc | `tests/listeners.test.js` "go2rtc killed twice: the module restarts exactly one go2rtc, and the camera still streams" (SIGKILL, then SIGQUIT, whose goroutine dump and exit code 2 stand in for a Go panic); unit: `Go2RtcMonitorTest` (one monitor after two kills, `stop()` leaves no process) | listeners |
 | Create a Camera device | Device form | `tests/devices.test.js` every test creates its devices through the form, e.g. "right address and password: Running, ..." | devices |
 | Type list offers Camera only (no `com.onvif.driver.Camera`); "ONVIF Port" label | Device form | `tests/devices.test.js` "Device form: the type list offers Camera only ..." | devices |
 | Edit a device and save (password) | Device form | `tests/devices.test.js` "editing a device to the right password brings it to Running" | devices |
@@ -203,7 +204,7 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Read StreamInfo of a URL-only camera (credentials removed) | OPC UA | `tests/opc.test.js` "OPC UA read: StreamInfo of a URL-only camera, with credentials removed from the URL" | opc |
 | `Status/ConnectionStatus` turns Error when the camera stops answering, Connected when back | OPC UA | `tests/opc.test.js` "OPC UA read: Status/ConnectionStatus turns Error when the camera stops answering, Connected when back" | opc |
 | Release run: the signer's certificate read from `certificates.p7b` (five forms); a module naming a licence refused | Test harness | `tests/unit/cert-fingerprint.test.js` "fingerprint from ..." (five tests), "a module that names a licence is refused ..." | harness |
-| Unit level: access strategies, token store, CORS, rate limiter, credential encoding, ONVIF client and auth, go2rtc config | Gateway (JUnit) | `gateway/src/test/java/com/gaskony/camera/gateway/auth/SessionTokenStoreTest.java` and the other classes under gateway/src/test and common/src/test | junit |
+| Unit level: access strategies, token store, CORS, rate limiter, credential encoding, ONVIF client and auth, go2rtc config, go2rtc restart monitor and output redaction | Gateway (JUnit) | `gateway/src/test/java/com/gaskony/camera/gateway/auth/SessionTokenStoreTest.java` and the other classes under gateway/src/test and common/src/test | junit |
 
 ## Suites
 
@@ -224,3 +225,5 @@ leave out `--release` and use the unsigned build).
 | connection-browser | `node tests/run.js --release connection-browser` |
 | opc | `node tests/run.js --release opc` |
 
+Counts at 4.0.0 (review 8 fix): JUnit 539 (gateway and common), Vitest 60 in 9 files, harness 6,
+real-gateway 116 across the six suites (listeners 6, one of them the go2rtc restart check).

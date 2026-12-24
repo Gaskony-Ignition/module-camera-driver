@@ -40,7 +40,7 @@ code in this repository; where a statement depends on your gateway's configurati
 | A caller forging `X-Forwarded-For` | Escape the rate limit | Forwarding headers are believed only from proxies you list (see [Hardening](#hardening-guide)). |
 | A compromised or hostile camera | Collect the password by pointing the gateway at another host (a snapshot URI or redirect elsewhere) | Credentials are offered only to the device's own host and to hosts of URL overrides you typed. SOAP redirects to another host are refused. |
 | A hostile camera | XML attacks through ONVIF replies | ONVIF XML is parsed with external entities and DTDs disabled (`XmlUtil`). |
-| Someone reading the gateway log, OPC tags or `/devices` | Learn camera passwords | The module removes `user:password@` from every URL it logs, publishes as a tag or returns, including go2rtc's own log lines. |
+| Someone reading the gateway log, OPC tags or `/devices` | Learn camera passwords | The module removes `user:password@` from every URL it logs, publishes as a tag or returns, including go2rtc's own log lines; in those it also masks credential query parameters (`user=`, `password=`, `token=` ...) and the go2rtc API password, which matters because the lines go2rtc printed before an unexpected exit are logged at WARN. `go2rtc.yaml` is never logged. |
 | Another program on the gateway host | Read streams from go2rtc's API | The API asks local callers for its credentials too (`local_auth`) and offers only the endpoints the module uses. See [limitations](#known-limitations) for the file it keeps them in. |
 
 ## Ports and listeners
