@@ -363,12 +363,34 @@ test('Diagnostics: the level filter shows only that level', async () => {
   await t.createDevice(page, dead, { ip: '192.0.2.1', timeout: 2 });
   try {
     await t.until(async () => /^Error/.test((await t.api(admin.ctx, 'GET', `${D}/device/${dead}/status`)).json?.status || ''), 60000, `${dead} in Error`);
+    // Every entry the log route hands this page, by id.
+    const ids = new Set();
+    const polls = [];
+    const onLog = (r) => {
+      if (!r.url().includes(`${D}/logs/gateway`)) return;
+      polls.push(r.json().then((j) => { for (const e of j.entries || []) ids.add(e.id); }, () => {}));
+    };
+    page.on('response', onLog);
+    try {
+      await openBrowser();
+      await view('Diagnostics');
+      const log = page.getByRole('log', { name: 'Gateway log entries' });
+      const levels = () => log.locator('.diag-logs-entry__level').allInnerTexts();
+      const pill = (lv) => page.locator('.diag-logs-pill', { hasText: new RegExp(`^${lv}$`) });
+      await t.until(async () => (await log.innerText()).includes(`${dead} is not reachable`), 60000, 'the WARN line');
+      // Filter only after a later poll (every 10 s) has come in: the panel once asked again for
+      // the entries it held, showed them twice, and filtering left the repeats on screen.
+      await page.waitForResponse((r) => r.url().includes(`${D}/logs/gateway`) && /[?&]after=\d/.test(r.url()), { timeout: 30000 });
+      await t.until(async () => { await Promise.all(polls); return (await levels()).length === ids.size; }, 5000, `each of the ${ids.size} entries the route sent shown once`);
+      await check(log, levels, pill);
+    } finally {
+      page.off('response', onLog);
+    }
+  } finally {
+    await t.deleteDevice(page, dead).catch(() => {});
     await openBrowser();
-    await view('Diagnostics');
-    const log = page.getByRole('log', { name: 'Gateway log entries' });
-    const levels = () => log.locator('.diag-logs-entry__level').allInnerTexts();
-    const pill = (lv) => page.locator('.diag-logs-pill', { hasText: new RegExp(`^${lv}$`) });
-    await t.until(async () => (await log.innerText()).includes(`${dead} is not reachable`), 60000, 'the WARN line');
+  }
+  async function check(log, levels, pill) {
     const all = await levels();
     assert.ok(all.includes('WARN') && all.includes('INFO'), `need two levels to filter: ${[...new Set(all)].join(',')}`);
     await pill('WARN').click();
@@ -379,9 +401,6 @@ test('Diagnostics: the level filter shows only that level', async () => {
     assert.ok(!(await log.innerText()).includes(`${dead} is not reachable`));
     await pill('ALL').click();
     await t.until(async () => new Set(await levels()).size >= 2, 10000, 'every level again');
-  } finally {
-    await t.deleteDevice(page, dead).catch(() => {});
-    await openBrowser();
   }
 });
 

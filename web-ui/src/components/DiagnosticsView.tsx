@@ -88,13 +88,13 @@ function DiagnosticsView() {
         const newEntries: LogEntry[] = data.entries || []
 
         if (newEntries.length > 0) {
-          // Track last event id for incremental polling
-          const lastEntry = newEntries[newEntries.length - 1]
-          if (lastEntry.id > lastEventIdRef.current) {
-            lastEventIdRef.current = lastEntry.id
-          }
-
-          allLogsRef.current = [...allLogsRef.current, ...newEntries].slice(-MAX_LOG_ENTRIES)
+          // The route answers newest first. The next poll asks for what came after the newest
+          // id seen (the batch's last entry is its oldest), and an entry is held once, oldest
+          // first: a repeated id would repeat a React key and leave rows behind on filtering.
+          lastEventIdRef.current = Math.max(lastEventIdRef.current, ...newEntries.map(e => e.id))
+          const byId = new Map(allLogsRef.current.map(e => [e.id, e]))
+          for (const e of newEntries) byId.set(e.id, e)
+          allLogsRef.current = [...byId.values()].sort((a, b) => a.id - b.id).slice(-MAX_LOG_ENTRIES)
           setModuleLogs([...allLogsRef.current])
         }
       }

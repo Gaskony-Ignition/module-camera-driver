@@ -138,6 +138,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Diagnostics log: each line is shown once, and the level filter shows only that level. Each
+  10 s refresh fetched again the lines already shown, so the panel listed them several times and
+  the ERROR / WARN / INFO / DEBUG filters left other levels' lines on screen.
 - Connection Browser Live View: a 2x2 grid now fits whole at 1366 x 640 with no page scroll.
   The app used to grow to its content's height inside the gateway page, so the gateway page
   scrolled (and the status bar went with it) instead of the module's own content area; it is
