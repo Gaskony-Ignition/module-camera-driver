@@ -95,7 +95,7 @@ The three web pictures in `docs/images` (`camera-devices-list.png`, `gateway-liv
 and only synthetic cameras: `KEEP_RIG=1 node tests/run.js listeners`, then
 `node scripts/capture-readme-screenshots.js`. It creates four devices on the rig's two test
 patterns, adds a showcase view to the CameraTest project, captures a 1366 x 640 window at 2x
-(the unlicensed gateway's trial banner hidden) and removes the devices again.
+(the unlicensed gateway's trial banner, and its then-empty banner list, hidden) and removes the devices again.
 `designer-perspective-palette.png` needs a real Designer and is captured by hand.
 
 ## Action inventory
@@ -229,5 +229,6 @@ leave out `--release` and use the unsigned build).
 | connection-browser | `node tests/run.js --release connection-browser` |
 | opc | `node tests/run.js --release opc` |
 
-Counts at 4.0.0 (review 9 fix): JUnit 541 (gateway and common), Vitest 60 in 9 files, harness 6,
-real-gateway 117 across the six suites (listeners 6, one of them the go2rtc restart check; perspective 21).
+Counts at 4.0.0 (review 10 fix): JUnit 541 (gateway and common) plus the build's
+`testDownloadGuard`, Vitest 60 in 9 files, harness 6, real-gateway 119 across the six suites
+(listeners 6, one of them the go2rtc restart check; perspective 22; connection-browser 18).

@@ -48,6 +48,12 @@ function stamp(file) {
     const all = [...document.querySelectorAll('body *')].filter((el) => /test driving our software/.test(el.textContent || '') && /Activate Ignition/.test(el.textContent || ''));
     const smallest = all.filter((el) => !all.some((o) => o !== el && el.contains(o)));
     smallest.forEach((el) => { el.style.display = 'none'; });
+    // The gateway's banner list keeps its margin when its only banner is hidden, leaving a
+    // strip under the module: hide the list too when nothing in it is still shown.
+    for (const el of smallest) {
+      const list = el.closest('ul');
+      if (list && ![...list.children].some((c) => c.offsetHeight > 0)) list.style.display = 'none';
+    }
     return smallest.length;
   });
   // 1. Connection Browser: Cameras view
