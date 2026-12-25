@@ -219,7 +219,7 @@ leave out `--release` and use the unsigned build).
 
 | Suite | Command |
 | ----- | ------- |
-| junit | `./gradlew test` (also runs the build's `testDownloadGuard`) |
+| junit | `./gradlew test` |
 | vitest | `./gradlew :web-ui:frontendTest` |
 | harness | `node --test tests/unit/cert-fingerprint.test.js` |
 | listeners | `node tests/run.js --release listeners` |
