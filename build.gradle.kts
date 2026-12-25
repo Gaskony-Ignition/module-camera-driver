@@ -21,13 +21,19 @@ allprojects {
     group = "com.gaskony"
 }
 
+// Two files per release from the same code and jars. The default build is the Ignition 8.3 file; -Ptarget2027 builds
+// the Ignition 2027 file (-Ptarget2027=false does not). A gateway refuses a module whose required version is another major.
+val target2027 = providers.gradleProperty("target2027").map { it != "false" }.getOrElse(false)
+val modlBaseName = "CameraDriver-${project.version}" + (if (target2027) "-ignition2027" else "")
+val modlRequiredVersion = if (target2027) "2027.2.0" else "8.3.0"
+
 ignitionModule {
-    fileName.set("CameraDriver-${project.version}")
+    fileName.set(modlBaseName)
     name.set("Camera Driver")
     id.set("com.gaskony.camera.opcua")
     moduleVersion.set(project.version.toString())
     moduleDescription.set("Multi-protocol camera driver supporting ONVIF, RTSP, MJPEG, and snapshot URL connections to IP cameras with bundled go2rtc streaming")
-    requiredIgnitionVersion.set("8.3.0")
+    requiredIgnitionVersion.set(modlRequiredVersion)
     freeModule.set(true)
 
     projectScopes.putAll(mapOf(
@@ -166,12 +172,12 @@ val verifyModulePackaging = tasks.register("verifyModulePackaging") {
     dependsOn("signModule")
 
     doLast {
+        // The file this build made, by name: build/ can also hold the other Ignition version's file.
         // Prefer the signed .modl; a build with no signing key (CI, a contributor's
         // machine) produces only the .unsigned.modl, and its contents are the same.
-        val built = layout.buildDirectory.get().asFile.listFiles { f -> f.name.endsWith(".modl") }.orEmpty()
-        val modl = (built.filter { !it.name.endsWith(".unsigned.modl") }.ifEmpty { built.toList() })
-            .maxByOrNull { it.lastModified() }
-            ?: throw GradleException("verifyModulePackaging: no .modl found in ${layout.buildDirectory.get()}")
+        val dir = layout.buildDirectory.get().asFile
+        val modl = listOf("$modlBaseName.modl", "$modlBaseName.unsigned.modl").map { dir.resolve(it) }.firstOrNull { it.isFile }
+            ?: throw GradleException("verifyModulePackaging: no $modlBaseName.modl or $modlBaseName.unsigned.modl in $dir")
 
         val entries = mutableListOf<String>()
         var moduleXml = ""
@@ -189,6 +195,10 @@ val verifyModulePackaging = tasks.register("verifyModulePackaging") {
         }
 
         val problems = mutableListOf<String>()
+
+        // Each file states the Ignition version it is for: 8.3.0, or 2027.2.0 for the -ignition2027 file.
+        val requiredVersion = Regex("""<requiredIgnitionVersion>\s*([^<\s]+)\s*</requiredIgnitionVersion>""").find(moduleXml)?.groupValues?.get(1)
+        if (requiredVersion != modlRequiredVersion) problems += "module.xml requires Ignition $requiredVersion, expected $modlRequiredVersion for ${modl.name}"
 
         // Every jar in the .modl must be one module.xml declares. An incremental build once
         // left jars of dropped dependencies (gson, error_prone_annotations) in the package.
