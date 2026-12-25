@@ -66,6 +66,11 @@ dependencies {
     testRuntimeOnly(libs.ignition.gateway.api)
     testCompileOnly(libs.ignition.driver.api)
     testRuntimeOnly(libs.ignition.driver.api)
+    // CameraComponentDelegateTest drives the Perspective component delegate against mocks.
+    testCompileOnly(libs.perspective.common)
+    testRuntimeOnly(libs.perspective.common)
+    testCompileOnly(libs.perspective.gateway)
+    testRuntimeOnly(libs.perspective.gateway)
 
     // Test dependencies
     testImplementation(libs.junit.jupiter.api)
