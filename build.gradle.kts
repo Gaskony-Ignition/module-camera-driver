@@ -69,6 +69,10 @@ ignitionModule {
 // ── Static analysis ──────────────────────────────────────────────────────────
 subprojects {
     plugins.withType<JavaPlugin> {
+        // Sources hold non-ASCII text; without this javac uses the builder's locale and ships altered strings.
+        tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }
+        tasks.withType<Javadoc>().configureEach { options.encoding = "UTF-8" }
+
         apply(plugin = "checkstyle")
         apply(plugin = "com.github.spotbugs")
 
