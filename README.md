@@ -49,7 +49,7 @@ the property editor a `CameraViewer` exposes its bindable properties —
 `deviceName`, `mode`, `snapshotInterval`, `showOverlay`, `objectFit`,
 `showSaveButton`, `showPtzControls` — the same as any built-in component.
 
-![Ignition Designer with the Perspective component palette open on its Camera Driver category (Camera Grid, Camera Viewer) and a view of four live cameras on the canvas](docs/images/designer-perspective-palette.png)
+![Ignition Designer with the Perspective component palette open on its Camera Driver category (Camera Grid, Camera Viewer) and, on the canvas, a Camera Viewer showing the test-pattern camera above an empty Camera Grid](docs/images/designer-perspective-palette.png)
 
 ## What it does
 
