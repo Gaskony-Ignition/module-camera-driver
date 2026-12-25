@@ -191,15 +191,19 @@ test('Live View: grid size select and keys 1-4 change the grid', async () => {
 
 // The workspace's laptop-first rule: at 1366 x 640 the 2x2 Live View shows every tile whole, the
 // page does not scroll and nothing scrolls inside it; at 1920 x 1080 the extra room goes to the
-// tiles. Measured in the gateway's own page (its header, nav and banners included).
+// tiles. Measured in the gateway's own page (its header, nav and banners included; the nav's own
+// scroll bar is the gateway's and is not counted).
 async function liveViewLayout() {
   return page.evaluate(() => {
     const r = (e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, width: b.width, height: b.height }; };
     const grid = document.querySelector('.app-wrapper .camera-grid');
     const card = document.querySelector('.app-wrapper .grid-container-card');
     const content = document.querySelector('.app-wrapper .content-area');
-    // Anything that would show a scroll bar: overflow auto/scroll with more content than room.
+    // Anything that would show a scroll bar: overflow auto/scroll with more content than room. The
+    // gateway's own left navigation (nav.main-nav) is left out: it is Inductive Automation's, not the
+    // module's, and on Ignition 2027 its longer menu scrolls at 640 px (608 px of menu in 528).
     const scrolling = [...document.querySelectorAll('*')].filter((e) => {
+      if (e.closest('nav.main-nav') && !e.closest('.app-wrapper')) return false;
       const cs = getComputedStyle(e);
       if (cs.display === 'none' || cs.visibility === 'hidden') return false;
       return (/(auto|scroll)/.test(cs.overflowY) && e.scrollHeight > e.clientHeight + 1)

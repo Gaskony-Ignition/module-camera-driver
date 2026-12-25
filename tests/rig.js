@@ -1,4 +1,4 @@
-// A throwaway Ignition 8.3 gateway in Docker with the unsigned Camera Driver module installed,
+// A throwaway Ignition gateway in Docker (8.3, or 2027 when IGNITION_IMAGE names a 2027 image) with the Camera Driver module installed,
 // plus simulated cameras on the same Docker network. Everything the rig starts is removed when
 // the run ends, pass or fail (KEEP_RIG=1 leaves it up for debugging).
 //
@@ -11,6 +11,12 @@
 //   A signed module (CAMDRV_MODL, the release run) is run without that flag and pre-accepted
 //   instead: the file in data/var/ignition/modl and its modules.json entry carrying the
 //   signer's certificate fingerprint (see withRig).
+//
+// Two files per release: CameraDriver-<v>.modl for 8.3 and CameraDriver-<v>-ignition2027.modl for 2027
+// (./gradlew build -Ptarget2027). A 2027 image gets the 2027 file, any other the 8.3 file, each picked by
+// its exact name; the module.xml of the file installed must require the image's major version, or the run
+// stops before a container starts. withRig(fn, { wrong: true }) installs the other version's file on
+// purpose (tests/refusal.js) and hands fn the gateway without asking for the module to run.
 //
 // The cameras:
 //   camdrv-rtsp  MediaMTX with ffmpeg test patterns at rtsp://<ip>:8554/cam1 and /cam2
@@ -27,6 +33,10 @@ const path = require('node:path');
 const REPO = path.resolve(__dirname, '..');
 // Pinned 23/12/2026 from Docker Hub; bump deliberately.
 const IMAGE = process.env.IGNITION_IMAGE || 'inductiveautomation/ignition:8.3.10';
+const is2027 = (image) => /:2027\./.test(image);
+// The module version, so each file is found by its exact name.
+const VERSION = /^version\s*=\s*"([^"]+)"/m.exec(fs.readFileSync(path.join(REPO, 'build.gradle.kts'), 'utf8'))[1];
+const modlName = (for2027, signed) => `CameraDriver-${VERSION}${for2027 ? '-ignition2027' : ''}${signed ? '' : '.unsigned'}.modl`;
 const PY_IMAGE = 'python:3.15.3-alpine';
 const MTX_IMAGE = 'bluenviron/mediamtx:1.23.0-ffmpeg';
 const OPENSSL_IMAGE = 'alpine/openssl:3.5.10';
@@ -51,18 +61,32 @@ const AS_CALLER = process.getuid ? ['--user', `${process.getuid()}:${process.get
 const ipOf = (name) => docker('inspect', name, '--format', `{{(index .NetworkSettings.Networks "${NET}").IPAddress}}`);
 
 // The module under test: CAMDRV_MODL=/absolute/path/to/a.modl (the release run; it must be
-// signed), otherwise the one unsigned build in build/.
-function findModl() {
+// signed), otherwise the unsigned build in build/ for the image's Ignition version
+// (wrong: the other version's). Either way its module.xml must require that version.
+function findModl(wrong = false) {
+  const for2027 = is2027(IMAGE) !== wrong;
+  let f;
   // Set but empty is refused too: falling back to the unsigned build would pass a release run.
   if (process.env.CAMDRV_MODL !== undefined) {
-    const f = process.env.CAMDRV_MODL;
+    f = process.env.CAMDRV_MODL;
     if (!path.isAbsolute(f) || !fs.existsSync(f)) throw new Error(`CAMDRV_MODL must be an absolute path to an existing .modl: ${f}`);
-    return f;
+  } else {
+    f = path.join(REPO, 'build', modlName(for2027, false));
+    if (!fs.existsSync(f)) throw new Error(`no ${path.basename(f)} in build/ (run ./gradlew build${for2027 ? ' -Ptarget2027' : ''})`);
   }
-  const dir = path.join(REPO, 'build');
-  const found = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^CameraDriver-.*\.unsigned\.modl$/.test(f)) : [];
-  if (found.length !== 1) throw new Error(`expected one CameraDriver-*.unsigned.modl in build/ (run ./gradlew build), found ${found.length}`);
-  return path.join(dir, found[0]);
+  const got = requiredVersion(f);
+  if (!got.startsWith(for2027 ? '2027.' : '8.')) {
+    throw new Error(`${path.basename(f)} requires Ignition ${got} but this run needs the ${for2027 ? '2027' : '8.3'} file on ${IMAGE}${wrong ? ' (wrong-file run)' : ''}`);
+  }
+  return f;
+}
+
+// The requiredIgnitionVersion in a .modl's module.xml, read with unzip in a container (the harness needs only Docker and Node).
+function requiredVersion(modl) {
+  const xml = docker('run', '--rm', ...AS_CALLER, '-v', `${modl}:/m/x.modl:ro`, '--entrypoint', 'unzip', OPENSSL_IMAGE, '-p', '/m/x.modl', 'module.xml');
+  const m = /<requiredIgnitionVersion>\s*([^<\s]+)\s*<\/requiredIgnitionVersion>/.exec(xml);
+  if (!m) throw new Error(`${modl} has no requiredIgnitionVersion in module.xml`);
+  return m[1];
 }
 
 // A signed .modl carries its signature entries (signatures.properties, certificates.p7b) in the
@@ -135,6 +159,37 @@ async function commission(url) {
   } finally { await b.close(); }
 }
 
+// The gateway's own words when it refuses a module built for another Ignition version.
+const REFUSED = /Module "Camera Driver" requires Ignition .* is not compatible with Ignition/;
+
+// The module's row on the gateway's Modules page (/app/platform/system/modules on 8.3 and 2027), read as
+// page text up to the next module's name. Each run stops unless the gateway itself says the module is running.
+async function moduleRow(url, password) {
+  const { chromium } = require('playwright');
+  const b = await chromium.launch();
+  try {
+    const pg = await (await b.newContext({ viewport: { width: 1366, height: 640 } })).newPage();
+    // The same two-step sign-in as tests/lib.js login(), on 8.3 and 2027 alike.
+    await pg.goto(`${url}/app/home`, { waitUntil: 'domcontentloaded' });
+    await pg.getByText('Log In').first().click();
+    await pg.locator('input[name=username]').fill('admin');
+    await pg.keyboard.press('Enter');
+    await pg.locator('input[name=password]').fill(password);
+    await pg.keyboard.press('Enter');
+    await pg.waitForURL(/\/app\//, { timeout: 30000 });
+    await pg.goto(`${url}/app/platform/system/modules`, { waitUntil: 'networkidle' });
+    await pg.getByText('Camera Driver').first().waitFor({ timeout: 30000 }).catch(() => {});
+    const text = (await pg.locator('body').innerText()).replace(/\s+/g, ' ');
+    const i = text.indexOf('Camera Driver');
+    return i < 0 ? '(not listed)' : text.slice(i, i + 60);
+  } finally { await b.close(); }
+}
+async function reportModule(url, password) {
+  const row = await moduleRow(url, password);
+  console.log(`module on ${IMAGE}, Modules page: "${row}"`);
+  if (!/\bACTIVE\b|\bRunning\b/.test(row)) throw new Error(`the module is not Running on ${IMAGE}: "${row}"`);
+}
+
 function removeAll() {
   for (const c of [GW_NAME, 'camdrv-rtsp', 'camdrv-cam', 'camdrv-other']) sh('docker', ['rm', '-f', c], { allowFail: true });
   sh('docker', ['network', 'rm', NET], { allowFail: true });
@@ -188,17 +243,18 @@ function startCameras(cam) {
 }
 
 // Brings up the gateway with the module and the cameras, runs fn(env), removes everything.
-async function withRig(fn) {
+// { wrong: true } installs the other Ignition version's file and hands fn the gateway as it comes up.
+async function withRig(fn, { wrong = false } = {}) {
   const port = process.env.GATEWAY_PORT || '8088';
   const url = `http://localhost:${port}`;
   const password = crypto.randomBytes(15).toString('base64url');
   const cam = { user: 'camuser', pass: cameraPassword() };
-  const modl = findModl();
+  const modl = findModl(wrong); // fail before a container exists if the file is wrong
   const signed = isSigned(modl);
   // CAMDRV_MODL is the release run: an unsigned file there means signing failed, and running it
   // with unsigned modules allowed would pass a release that no gateway will load as shipped.
   if (process.env.CAMDRV_MODL !== undefined && !signed) throw new Error(`CAMDRV_MODL is not signed (no signatures.properties / certificates.p7b): ${modl}`);
-  console.log(`module under test: ${modl} (${signed ? 'signed' : 'unsigned'})`);
+  console.log(`module under test: ${modl} (${signed ? 'signed' : 'unsigned'}, requires ${requiredVersion(modl)}) on ${IMAGE}`);
   removeAll();
   docker('network', 'create', '--subnet', SUBNET, NET);
   try {
@@ -251,6 +307,18 @@ async function withRig(fn) {
     docker('exec', '-u', '0', GW_NAME, 'chown', '-R', 'ignition:ignition', modDir, `${HOME}/data/modules.json`, `${HOME}/data/projects`, `${devDir}/LegacyCam`);
     fs.rmSync(tmp, { recursive: true, force: true });
     docker('restart', GW_NAME);
+    if (wrong) {
+      // The other version's file: report whatever the gateway did with it (an unsigned file may still raise the Trust step first).
+      await until(url, (s) => s.state === 'RUNNING', 'RUNNING after the wrong file was installed');
+      if ((await status(url)).details === 'COMMISSIONING') { await commission(url); await until(url, (s) => s.state === 'RUNNING' && !s.details, 'RUNNING after the Trust step'); }
+      // Wait until the gateway has decided: its log refuses the module, or the module answers (which the caller reports as a failure).
+      for (const end = Date.now() + 120000; Date.now() < end; await new Promise((r) => setTimeout(r, 1000))) {
+        if (REFUSED.test(sh('docker', ['logs', GW_NAME], { allowFail: true }))) break;
+        const h = await fetch(`${url}/data/camera-driver/health`).catch(() => null);
+        if (h && h.status !== 404) break;
+      }
+      return await fn({ url, adminPassword: password, container: GW_NAME, modl, image: IMAGE });
+    }
     if (signed) {
       for (let i = 0; i < 150 && (await contextStatus(url)) !== 'RUNNING'; i++) await new Promise((r) => setTimeout(r, 2000));
       const cs = await contextStatus(url);
@@ -267,10 +335,11 @@ async function withRig(fn) {
       if (i === 59) throw new Error('the module never started: its routes still answer 404 (quarantined, faulted or not loaded)');
       await new Promise((r2) => setTimeout(r2, 2000));
     }
+    await reportModule(url, password);
     return await fn({ url, adminPassword: password, cam, ...ips, gatewayIp: ipOf(GW_NAME), proxyIp: PROXY_IP, container: GW_NAME, network: NET, pyImage: PY_IMAGE });
   } finally {
     if (!process.env.KEEP_RIG) removeAll();
   }
 }
 
-module.exports = { withRig, sh, docker, REPO, GW_NAME, NET, PY_IMAGE, HOME, AS_CALLER, certFingerprint };
+module.exports = { withRig, sh, docker, REPO, GW_NAME, NET, PY_IMAGE, HOME, AS_CALLER, certFingerprint, IMAGE, is2027, modlName, requiredVersion, moduleRow, REFUSED };

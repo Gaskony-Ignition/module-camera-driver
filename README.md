@@ -1,6 +1,6 @@
 # Ignition Camera Driver Module
 
-A single unified **Camera** device type for Ignition 8.3 that brings live video, PTZ control, and camera health straight into the platform — no separate VMS window, no vendor lock-in.
+A single unified **Camera** device type for Ignition 8.3 (with a separate file for the Ignition 2027 beta) that brings live video, PTZ control, and camera health straight into the platform — no separate VMS window, no vendor lock-in.
 
 > **Not an Inductive Automation product, and not supported by Inductive Automation.** Independent work, largely built with AI tools and tested for one purpose on a limited subset of gateway versions and platforms. Take the ideas; fork and review it before it goes near production. Feedback is welcome in Issues; improvements are made where possible, but no support is guaranteed. [NOTICE.md](NOTICE.md) says more.
 
@@ -84,7 +84,13 @@ auto-detected via ONVIF when enabled.
 
 ### 1. Install
 
-Install the `.modl` on the gateway's Modules page. Upgrading from 3.x: read
+Install the `.modl` for your gateway's version on its Modules page:
+`CameraDriver-<version>.modl` is for Ignition 8.3, `CameraDriver-<version>-ignition2027.modl` for
+Ignition 2027 (same code). To build the 2027 file yourself, run `./gradlew build -Ptarget2027`.
+Ignition 2027 is a beta (pre-release) from Inductive Automation: the 2027 file is tested on
+2027.2.0-beta4 only and may need rebuilding for the final 2027 release. A gateway refuses the other
+version's file: the module does not start and the gateway log says it requires another Ignition version.
+Upgrading from 3.x: read
 the 4.0.0 notes in [CHANGELOG.md](CHANGELOG.md) first (removed device-type alias,
 removed API keys, new permissions).
 
@@ -181,6 +187,7 @@ The gateway UI, the standalone dedicated page and the Perspective `CameraViewer`
 ./gradlew test               # Run tests
 ./gradlew clean build test   # Build and test
 # Output: build/CameraDriver-4.0.0.modl (CameraDriver-4.0.0.unsigned.modl without a signing key)
+./gradlew build -Ptarget2027 # the Ignition 2027 file: build/CameraDriver-4.0.0-ignition2027.modl
 ```
 
 ## License
