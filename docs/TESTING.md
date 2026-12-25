@@ -39,9 +39,11 @@ starts, the rig also puts a device saved under the 3.x type `com.onvif.driver.Ca
 
 **Release run.** Build and sign the release as usual, so `build/` holds one signed
 `CameraDriver-<version>.modl`, then, as a normal user in the `docker` group, run each
-real-gateway suite's command from [Suites](#suites) (`node tests/run.js --release <suite>`).
-`--release` finds that file (and stops if there is none or more than one), sets `CAMDRV_MODL` to
-it, and refuses `REUSE_RIG` and `TEST_PATTERN`, so a pass covers every test on a fresh gateway.
+real-gateway suite's command from [Suites](#suites) (it sets `CAMDRV_MODL` to the signed
+`build/CameraDriver-<version>.modl`).
+`node tests/run.js --release <suite>` instead finds the one signed `CameraDriver-*.modl` in
+`build/` (stopping if there is none or more than one), sets `CAMDRV_MODL` to it, and refuses
+`REUSE_RIG` and `TEST_PATTERN`.
 `CAMDRV_MODL=/absolute/path/to/a.modl node tests/run.js` does the same for a file elsewhere.
 The file must be signed (the run stops at once if it is not, or if `CAMDRV_MODL` is set but empty). The gateway is started without
 `-Dignition.allowunsignedmodules=true`; the module is accepted the way the gateway records an
@@ -213,21 +215,25 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 ## Suites
 
 Each command runs from the repository root with bash and exits 0 only when every test in the
-suite passed. The real-gateway suites are the release run: `--release` uses the one signed
-`CameraDriver-*.modl` in `build/` and fails if there is none or more than one (everyday runs
-leave out `--release` and use the unsigned build).
+suite passed. The real-gateway suites are the release run, on the signed file: each sets
+`CAMDRV_MODL` to `build/CameraDriver-<version>.modl`, the version read from `build.gradle.kts`,
+so it names exactly one path (never `*.unsigned.modl`, never the `-ignition2027` file, never
+another version's file left in `build/`). `tests/rig.js` then installs that file, stops at once if
+it is missing or unsigned, and starts the gateway without `-Dignition.allowunsignedmodules=true`;
+`env -u` clears `REUSE_RIG` and `TEST_PATTERN`, so a pass covers every test on a fresh gateway.
+Everyday runs use `node tests/run.js <suite>` and the unsigned build.
 
 | Suite | Command |
 | ----- | ------- |
 | junit | `./gradlew test` (also runs the build's `testDownloadGuard`) |
 | vitest | `./gradlew :web-ui:frontendTest` |
 | harness | `node --test tests/unit/cert-fingerprint.test.js` |
-| listeners | `node tests/run.js --release listeners` |
-| security | `node tests/run.js --release security` |
-| devices | `node tests/run.js --release devices` |
-| perspective | `node tests/run.js --release perspective` |
-| connection-browser | `node tests/run.js --release connection-browser` |
-| opc | `node tests/run.js --release opc` |
+| listeners | `env -u REUSE_RIG -u TEST_PATTERN CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js listeners` |
+| security | `env -u REUSE_RIG -u TEST_PATTERN CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js security` |
+| devices | `env -u REUSE_RIG -u TEST_PATTERN CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js devices` |
+| perspective | `env -u REUSE_RIG -u TEST_PATTERN CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js perspective` |
+| connection-browser | `env -u REUSE_RIG -u TEST_PATTERN CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js connection-browser` |
+| opc | `env -u REUSE_RIG -u TEST_PATTERN CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js opc` |
 
 Counts at 4.0.0 (review 10 fix): JUnit 541 (gateway and common) plus the build's
 `testDownloadGuard`, Vitest 60 in 9 files, harness 6, real-gateway 119 across the six suites
