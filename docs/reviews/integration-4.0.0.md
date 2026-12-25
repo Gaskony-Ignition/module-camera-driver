@@ -37,9 +37,8 @@ One merge commit each.
      `env -u DZ_RIG -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-<version>.modl" node tests/designer.js`.
    - `tests/rig.js` exports: the union of both sides. `findModl`, `isSigned` and `commission`
      already exist in 4.0.0's `rig.js`, and the two-file `findModl` honours `CAMDRV_MODL`.
-   - `tests/designer.js` was changed so it works with two files. `--release` used to look for
-     exactly one signed `CameraDriver-*.modl`, which fails now that `build/` holds two. It now
-     picks the signed 8.3 file by its exact name. A set `CAMDRV_MODL` is treated as a release
+   - `tests/designer.js` works with two files: `--release` picks the signed 8.3 file by its
+     exact name, since `build/` holds two signed files. A set `CAMDRV_MODL` is treated as a release
      run: an unsigned file is refused, and so is `DZ_RIG`.
    - The "Two files" paragraph now says that the Designer suite runs on 8.3 only.
    - `CameraComponentDelegate`, the CHANGELOG and `gateway/build.gradle.kts` merged

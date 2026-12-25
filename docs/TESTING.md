@@ -263,7 +263,8 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | `Status/ConnectionStatus` turns Error when the camera stops answering, Connected when back | OPC UA | `tests/opc.test.js` "OPC UA read: Status/ConnectionStatus turns Error when the camera stops answering, Connected when back" | opc, real2027 |
 | Release run: the signer's certificate read from `certificates.p7b` (five forms); a module naming a licence refused | Test harness | `tests/unit/cert-fingerprint.test.js` "fingerprint from ..." (five tests), "a module that names a licence is refused ..." | harness |
 | Build: a pinned binary's download answered with an HTML page (bot check, captive portal) or other text fails "Download blocked", with no checksum-mismatch message and nothing at the shipped path | Build (Gradle) | `gateway/build.gradle.kts` task `testDownloadGuard` (run by `./gradlew test`): `fetchPinned` against a loopback HTTP server, with a real zip as the control | junit |
-| Unit level: access strategies, token store, CORS, rate limiter, credential encoding, ONVIF client and auth, go2rtc config, go2rtc restart monitor and output redaction | Gateway (JUnit) | `gateway/src/test/java/com/gaskony/camera/gateway/auth/SessionTokenStoreTest.java` and the other classes under gateway/src/test and common/src/test | junit |
+| A gateway refuses the other Ignition version's file: 8.3.10 given the 2027 file, 2027.2.0-beta4 given the 8.3 file; the module does not run (Modules row, `/data/camera-driver/health` 404) and the gateway's log says it requires another version | Install | `tests/refusal.js` (one run per direction) | refusal83, refusal2027 |
+| Unit level: access strategies, token store, CORS, rate limiter, credential encoding, ONVIF client and auth, go2rtc config, go2rtc restart monitor and output redaction, Perspective delegate (browser writes refused, Designer writes accepted: `CameraComponentDelegateTest`) | Gateway (JUnit) | `gateway/src/test/java/com/gaskony/camera/gateway/auth/SessionTokenStoreTest.java` and the other classes under gateway/src/test and common/src/test | junit |
 
 ## Suites
 
@@ -282,6 +283,11 @@ of the six rows above) in one run on Ignition 2027.2.0-beta4 with the signed 202
 (`./gradlew build -Ptarget2027`); 2027 is Inductive Automation's beta. Run the real-gateway rows
 one after the other: each starts its own gateway. Everyday runs use `node tests/run.js <suite>`
 and the unsigned build.
+`refusal83` and `refusal2027` are the exception that names the other version's file on purpose:
+each gives `tests/refusal.js` the signed file for the other Ignition version by its exact name
+(`build/CameraDriver-<version>-ignition2027.modl` on 8.3.10, `build/CameraDriver-<version>.modl` on
+2027.2.0-beta4) and exits 1 if that file is missing, unsigned or not the other version's, or if the
+gateway runs it.
 
 | Suite | Command |
 | ----- | ------- |
@@ -296,7 +302,9 @@ and the unsigned build.
 | opc | `env -u REUSE_RIG -u TEST_PATTERN -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js opc` |
 | real2027 | `env -u REUSE_RIG -u TEST_PATTERN IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts)-ignition2027.modl" node tests/run.js` |
 | designer | `env -u DZ_RIG -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/designer.js` |
+| refusal83 | `env -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts)-ignition2027.modl" node tests/refusal.js` |
+| refusal2027 | `env IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/refusal.js` |
 
-Counts at 4.0.0 (review 10 fix): JUnit 541 (gateway and common) plus the build's
+Counts at 4.0.0 (review 11 fix): JUnit 545 (gateway and common) plus the build's
 `testDownloadGuard`, Vitest 60 in 9 files, harness 6, real-gateway 119 across the six suites
 (listeners 6, one of them the go2rtc restart check; perspective 22; connection-browser 18).

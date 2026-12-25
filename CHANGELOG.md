@@ -7,16 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-- **A file for the Ignition 2027 beta.** The same code builds two files: `CameraDriver-<version>.modl` is for
-  Ignition 8.3 (required version 8.3.0, unchanged) and `CameraDriver-<version>-ignition2027.modl` is for
-  Ignition 2027 (required version 2027.2.0); `./gradlew build -Ptarget2027` builds the 2027 file
-  (`-Ptarget2027=false` does not). Ignition 2027 is a beta (pre-release) from Inductive Automation: the
-  2027 file is tested on 2027.2.0-beta4 only and may need rebuilding for the final 2027 release. A gateway
-  refuses the other version's file. The real-gateway suite runs on Ignition 2027.2.0-beta4 with the 2027
-  file (`real2027` in `docs/TESTING.md`), and `tests/refusal.js` checks each gateway refuses the other file.
-
-## [4.0.0] - 2026-12-23
+## [4.0.0] - 2026-12-25
 
 **Type:** MAJOR — security hardening, removals, device status and viewer improvements
 
@@ -107,7 +98,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lacks the permission; the "Create device connections" hint points at Connections > Devices.
 
 ### Added
-
+- **A file for the Ignition 2027 beta.** The same code builds two files: `CameraDriver-<version>.modl` is for
+  Ignition 8.3 (required version 8.3.0, unchanged) and `CameraDriver-<version>-ignition2027.modl` is for
+  Ignition 2027 (required version 2027.2.0); `./gradlew build -Ptarget2027` builds the 2027 file
+  (`-Ptarget2027=false` does not). Ignition 2027 is a beta (pre-release) from Inductive Automation: the
+  2027 file is tested on 2027.2.0-beta4 only and may need rebuilding for the final 2027 release. A gateway
+  refuses the other version's file. The real-gateway suite runs on Ignition 2027.2.0-beta4 with the 2027
+  file (`real2027` in `docs/TESTING.md`), and `tests/refusal.js` checks each gateway refuses the other file.
 - Real device status: Running only when a switched-on method answers, otherwise
   `Error: <reason>` ("the camera rejected the user name or password", "no answer from ...",
   "TLS failed ..."), rechecked every 30 seconds.
