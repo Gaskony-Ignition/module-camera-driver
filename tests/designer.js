@@ -13,8 +13,11 @@
 //   - the Designer is the ignition:designer-drive container (ignition-designer-web). If it is
 //     stopped the suite starts it with the skill's up.sh and stops it again with down.sh at the
 //     end; if it is already running, someone may be using it, so the suite stops rather than
-//     closing their Designer. Its volume needs the Designer runtime for 8.3.10 cached (open any
-//     8.3.10 gateway's Designer from the launcher once).
+//     closing their Designer. Its volume needs the Designer runtime for the rig's Ignition version
+//     cached (open any such gateway's Designer from the launcher once).
+//     DESIGNER_DOCKER_HOST=ssh://win-host runs that container on SERVER-PC's Docker instead of
+//     this machine's (too loaded here for the UI's timings); it reaches a win rig slot at the
+//     same address this machine does.
 //   - tests/designer-probe/Probe.java (from the Git module's suite) is loaded into the Designer
 //     as a Java agent: it reports where each window, button, list item and tree row is on screen
 //     and what it says. It only reads; every click goes to the place it reports.
@@ -67,11 +70,16 @@ function run(cmd, args, opts = {}) {
   return (r.stdout || '').trim();
 }
 const rig = (...a) => run(RIG, a);
+// designer-ssh/ssh first on PATH: docker over ssh to SERVER-PC gets a connection of its own (the
+// shared master for win-host carries every session on this machine and refuses past 10).
+const SSH_PATH = `${path.join(__dirname, 'designer-ssh')}:${process.env.PATH}`;
 // docker against the win rig's daemon (SERVER-PC's Docker Desktop), as tools/rig itself does.
-const wdocker = (args, opts = {}) => run('docker', args, { ...opts, env: { ...process.env, DOCKER_HOST: 'ssh://win-host' } });
+const WENV = { ...process.env, DOCKER_HOST: 'ssh://win-host', PATH: SSH_PATH };
+const wdocker = (args, opts = {}) => run('docker', args, { ...opts, env: WENV });
 const gw = () => `rig-${state.name}`;
-// docker against the local daemon, where the Designer container runs.
-const dk = (args, input) => run('docker', args, { input });
+// docker against the daemon the Designer container runs on: this machine's, or DESIGNER_DOCKER_HOST.
+const DENV = E.DESIGNER_DOCKER_HOST ? { ...process.env, DOCKER_HOST: E.DESIGNER_DOCKER_HOST, PATH: SSH_PATH } : process.env;
+const dk = (args, input) => run('docker', args, { input, env: DENV });
 
 // ── the gateway ───────────────────────────────────────────────────────────────────────────────
 async function gwinfo(url) {
@@ -155,7 +163,16 @@ async function setUpGateway() {
   const signed = isSigned(modl);
   if (E.CAMDRV_MODL_RELEASE && !signed) throw new Error(`--release needs a signed module: ${modl}`);
   console.log(`# module under test: ${modl} (${signed ? 'signed' : 'unsigned'}); gateway rig-${state.name} on the win rig`);
-  const out = rig('up', state.name, '--rig', 'win', '--wait', '300');
+  // The win rig's four slots are shared with other sessions: a full rig (exit 3) is waited out,
+  // up to 30 min, rather than failing the run.
+  let out;
+  for (const end = Date.now() + 30 * 60 * 1000; ;) {
+    const r = spawnSync(RIG, ['up', state.name, '--rig', 'win', '--wait', '300'], { encoding: 'utf8', timeout: 10 * 60 * 1000 });
+    if (r.status === 0) { out = r.stdout; break; }
+    if (r.status !== 3 || Date.now() > end) throw new Error(`rig up failed (${r.status}): ${(r.stderr || r.stdout || '').slice(0, 500)}`);
+    console.log('# the win rig is full; waiting for a slot');
+    await sleep(20000);
+  }
   state.url = /url=(\S+)/.exec(out)[1];
   state.pass = rig('pass', state.name);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'camdz-'));
@@ -214,7 +231,7 @@ const click = (x, y) => xdo('mousemove', x, y, 'click', '1');
 const dblclick = (x, y) => xdo('mousemove', x, y, 'click', '--repeat', '2', '--delay', '120', '1');
 const key = (k) => xdo('key', '--', k);
 const type = (text) => xdo('type', '--delay', '40', '--', text);
-const wm = (...args) => spawnSync('docker', ['exec', ...xenv(), C, 'wmctrl', ...args], { encoding: 'utf8' });
+const wm = (...args) => spawnSync('docker', ['exec', ...xenv(), C, 'wmctrl', ...args], { encoding: 'utf8', env: DENV });
 const activate = (title) => { if (title) wm('-F', '-a', title); };
 // Swing drag and drop needs motion events with the button held, and drops where it saw the
 // pointer arrive: press, move in steps, pause, release.
@@ -265,12 +282,12 @@ function buildProbe() {
 }
 
 function designerUp() {
-  const running = run('docker', ['inspect', '-f', '{{.State.Running}}', C], { allowFail: true });
+  const running = run('docker', ['inspect', '-f', '{{.State.Running}}', C], { allowFail: true, env: DENV });
   if (running === 'true') {
     if (!E.DZ_RIG) throw new Error(`${C} is already running: someone may be using it. Stop it (designer-drive down.sh) and run again.`);
     return;
   }
-  run('bash', [path.join(TOOL, 'up.sh')], { timeout: 10 * 60 * 1000 });
+  run('bash', [path.join(TOOL, 'up.sh')], { timeout: 10 * 60 * 1000, env: DENV });
   state.startedDesigner = true;
 }
 
@@ -321,12 +338,12 @@ function loginConfig() {
 }
 
 async function openDesigner() {
-  if (run('docker', ['exec', C, 'curl', '-s', '-m6', `${state.url}/StatusPing`], { allowFail: true }).indexOf('RUNNING') < 0) {
+  if (run('docker', ['exec', C, 'curl', '-s', '-m6', `${state.url}/StatusPing`], { allowFail: true, env: DENV }).indexOf('RUNNING') < 0) {
     throw new Error(`the Designer container cannot reach ${state.url}`);
   }
   await launch();
   const r = spawnSync('bash', [path.join(TOOL, 'login.sh'), 'gateway-under-test'],
-    { env: { ...process.env, DESIGNER_CONFIG: loginConfig(), DESIGNER_CONTAINER: C }, encoding: 'utf8', timeout: 300000 });
+    { env: { ...DENV, DESIGNER_CONFIG: loginConfig(), DESIGNER_CONTAINER: C }, encoding: 'utf8', timeout: 300000 });
   if (r.status !== 0) throw new Error('login.sh: ' + (r.stderr || r.stdout).slice(0, 400));
   await waitWin('Open/Create Project', 90000);
   const row = await waitFor(() => {
@@ -348,9 +365,9 @@ async function cleanup() {
   if (state.loginDir) fs.rmSync(state.loginDir, { recursive: true, force: true });
   if (E.DZ_KEEP) { console.log(`# kept rig-${state.name} (${state.url}) and ${C} (DZ_KEEP)`); return; }
   try { dk(['exec', '-u', 'abc', C, 'sh', '-c', 'pkill -f [B]ootstrapSwing; true']); } catch (_) { /* container already gone */ }
-  if (state.startedDesigner) run('bash', [path.join(TOOL, 'down.sh')], { allowFail: true });
+  if (state.startedDesigner) run('bash', [path.join(TOOL, 'down.sh')], { allowFail: true, env: DENV });
   if (state.ownRig) run(RIG, ['down', state.name], { allowFail: true });
-  if (state.camera) run('docker', ['rm', '-f', mtx()], { allowFail: true, env: { ...process.env, DOCKER_HOST: 'ssh://win-host' } });
+  if (state.camera) run('docker', ['rm', '-f', mtx()], { allowFail: true, env: WENV });
 }
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { cleanup().finally(() => process.exit(130)); });
 
@@ -433,7 +450,7 @@ test.before(async () => {
     await setUpGateway();
   }
   await openDesigner();
-}, { timeout: 30 * 60 * 1000 });
+}, { timeout: 70 * 60 * 1000 });
 
 test.after(cleanup);
 
@@ -469,7 +486,15 @@ async function edit(prop, value) {
 // Where a component is dropped: inside the view's root flex container (the view is 800 x 600
 // at 100 %, its top-left at the design area's rulers), below whatever is already in it.
 const DROP = { viewer: [900, 250], grid: [900, 620] };
-const entryFor = (label) => paletteEntries().find((e) => e.group === 'Camera Driver' && Object.values(e.props).includes(label));
+// The selected component's top-level props as the Property Editor shows them: names top to
+// bottom, and each value's text (an object prop, style, has a name and no value).
+function shownProps() {
+  const top = find(MAIN(), 'PerspectiveKeyEditor|BorderlessField').filter((c) => c.showing && /^props\.[^.:]+:(key|value)$/.test(c.name || ''));
+  const keys = top.filter((c) => c.name.endsWith(':key')).sort((a, b) => a.y - b.y).map((c) => c.text);
+  const values = Object.fromEntries(top.filter((c) => c.name.endsWith(':value')).map((c) => [c.name.slice(6, -6), c.text]));
+  return { keys, values };
+}
+const entryFor = (label) =>paletteEntries().find((e) => e.group === 'Camera Driver' && Object.values(e.props).includes(label));
 
 test('Palette: the Camera Driver group lists Camera Viewer and Camera Grid', async () => {
   await openView();
@@ -491,6 +516,18 @@ test('Palette: Camera Viewer dragged onto the view and saved lands in view.json'
   const c = await waitFor(() => saved(VIEWER), 20000, `${VIEWER} in the saved view.json`);
   assert.equal(c.meta.name, 'CameraViewer');
   shot('viewer-dropped');
+});
+
+test('Property Editor: a dropped Camera Viewer shows every prop of its schema, with its default', async () => {
+  await select('CameraViewer');
+  const { keys, values } = shownProps();
+  const schema = JSON.parse(fs.readFileSync(path.join(REPO, 'common/src/main/resources/camera-viewer.props.json'), 'utf8')).properties;  assert.deepEqual(keys, Object.keys(schema), 'the Property Editor lists other props than the viewer\'s schema');
+  // A number shows with a thousands separator (5,000).
+  const wrong = Object.entries(schema).filter(([k, s]) => s.type && s.type !== 'object')
+    .filter(([k, s]) => (typeof s.default === 'number' ? Number(values[k].replace(/,/g, '')) : values[k]) !== (typeof s.default === 'number' ? s.default : String(s.default)))
+    .map(([k, s]) => `${k}: shows ${JSON.stringify(values[k])}, schema default ${JSON.stringify(s.default)}`);
+  shot('viewer-props');
+  assert.deepEqual(wrong, [], 'props whose shown value is not the schema default');
 });
 
 test('Palette: Camera Grid dragged onto the view and saved lands in view.json', async () => {

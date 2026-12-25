@@ -98,7 +98,10 @@ node tests/designer.js --release    # the one signed CameraDriver-*.modl in buil
 `ignition-designer-web` container of the designer-drive tool) on a throwaway gateway on the `win`
 test rig, with the module installed, a MediaMTX test pattern beside it and a Camera device
 (`TestPattern`, RTSP only) reading it. Every step is X input into the Designer: it opens the
-palette, drags both components onto a view, types properties into the Property Editor and saves.
+palette, drags both components onto a view, checks the Property Editor lists the viewer's props
+with the defaults in `common/src/main/resources/camera-viewer.props.json`, types properties into
+it and saves. `DESIGNER_DOCKER_HOST=ssh://win-host` runs the Designer container on SERVER-PC
+instead of this machine; the win rig slot is reachable from there too.
 Each check reads the saved `view.json` on the gateway; the last one signs in to a real
 Perspective session (Playwright) and waits for the viewer to stream `TestPattern`. The rig, the
 MediaMTX container and the Designer container (if the run started it) are removed at the end,
@@ -196,6 +199,7 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Camera Grid `columns`, `rows`, `gap`, `showOverlays` | Perspective | `tests/perspective.test.js` "Camera Grid: columns, rows and gap lay the cells out; showOverlays false hides the names" | perspective |
 | Designer: Camera Viewer and Camera Grid in the Perspective component palette, under Camera Driver | Designer | `tests/designer.js` "Palette: the Camera Driver group lists Camera Viewer and Camera Grid" | designer |
 | Designer: drag Camera Viewer and Camera Grid from the palette onto a view and save | Designer | `tests/designer.js` "Palette: Camera Viewer dragged onto the view and saved lands in view.json", "Palette: Camera Grid dragged ..." | designer |
+| Designer: a dropped Camera Viewer shows every prop of its schema in the Property Editor, each with its default | Designer | `tests/designer.js` "Property Editor: a dropped Camera Viewer shows every prop of its schema, with its default" | designer |
 | Designer: Property Editor edits saved (viewer `objectFit`, grid `columns`) | Designer | `tests/designer.js` "Property Editor: the viewer's objectFit and the grid's columns, saved" | designer |
 | Designer: `deviceName` set in the Property Editor is saved with no error in the view, and a session shows that camera | Designer | `tests/designer.js` "Property Editor: a deviceName set in the Designer is saved as the view's own, ...", "Session: the view saved from the Designer shows its camera in a signed-in session"; unit: CameraComponentDelegateTest | designer |
 | Sidebar: each view; last view remembered | Connection Browser | `tests/connection-browser.test.js` "Sidebar: each view opens; the last view is remembered after a reload" | connection-browser |
