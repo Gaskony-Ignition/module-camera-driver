@@ -408,6 +408,17 @@
   background: var(--border-hover);
 }
 
+.app-wrapper .diag-logs-gap {
+  margin: 4px 0;
+  padding: 4px 8px;
+  border-top: 1px dashed var(--border-default);
+  border-bottom: 1px dashed var(--border-default);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-family: var(--font-sans);
+  text-align: center;
+}
+
 .diag-logs-note {
   padding: 8px 12px;
   color: var(--text-secondary);

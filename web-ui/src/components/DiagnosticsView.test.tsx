@@ -10,7 +10,7 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import DiagnosticsView from './DiagnosticsView'
-import { apiFetch } from '../utils/apiClient'
+import { apiFetch, gatewayWriteHeaders, resetCsrfToken } from '../utils/apiClient'
 import type { LogEntry } from '../types/device'
 
 vi.mock('../utils/apiClient', () => ({
@@ -27,25 +27,37 @@ const entry = (id: number, level: LogEntry['level']): LogEntry => ({
 // The gateway's log: ids 1..6, and the route as GatewayLogHandler answers it.
 const firstLog = [entry(1, 'INFO'), entry(2, 'WARN'), entry(3, 'INFO'), entry(4, 'ERROR'), entry(5, 'INFO'), entry(6, 'WARN')]
 let gatewayLog: LogEntry[] = []
-let logCreated = '2026-12-26 03:43:04'
+let logCreated: string | undefined = '2026-12-26 03:43:04'
+// 403s still to come: the gateway refusing a CSRF token (stale, or no Write permission).
+let refusals = 0
 const answer = (url: string) => {
+  if (refusals > 0) {
+    refusals--
+    return { ok: false, status: 403, json: async () => ({}) } as unknown as Response
+  }
   const q = new URL(url, 'http://gw').searchParams
   const after = Number(q.get('after') || 0)
   const lines = Number(q.get('lines') || 100)
   const entries = after > 0
     ? gatewayLog.filter((e) => e.id > after).slice(0, lines)
     : gatewayLog.slice(-lines).reverse()
-  return { ok: true, status: 200, json: async () => ({ success: true, entries, hasMore: entries.length >= lines, newestId: gatewayLog.length ? gatewayLog[gatewayLog.length - 1].id : 0, logCreated }) } as unknown as Response
+  return { ok: true, status: 200, json: async () => ({ success: true, entries, hasMore: entries.length >= lines, newestId: gatewayLog.length ? gatewayLog[gatewayLog.length - 1].id : 0, ...(logCreated === undefined ? {} : { logCreated }) }) } as unknown as Response
 }
 const logCalls = () => vi.mocked(apiFetch).mock.calls.map(([u]) => String(u)).filter((u) => u.includes('/logs/gateway'))
 const msgs = () => rows().map((r) => r.querySelector('.diag-logs-entry__msg')!.textContent)
 const rows = () => Array.from(document.querySelectorAll('.diag-logs-entry'))
+const gap = () => document.querySelector('.diag-logs-body [role="separator"]')
+// The message of the row just after the gap marker.
+const afterGap = () => gap()?.nextElementSibling?.querySelector('.diag-logs-entry__msg')?.textContent
 const levels = () => Array.from(document.querySelectorAll('.diag-logs-entry__level')).map((n) => n.textContent)
 
 describe('DiagnosticsView log panel', () => {
   beforeEach(() => {
     gatewayLog = [...firstLog]
     logCreated = '2026-12-26 03:43:04'
+    refusals = 0
+    vi.mocked(resetCsrfToken).mockClear()
+    vi.mocked(gatewayWriteHeaders).mockClear()
     vi.mocked(apiFetch).mockReset()
     vi.mocked(apiFetch).mockImplementation(async (url: string) => answer(url))
   })
@@ -71,7 +83,7 @@ describe('DiagnosticsView log panel', () => {
     await waitFor(() => expect(rows()).toHaveLength(6))
   })
 
-  it('a burst of more than one page between polls is shown whole, oldest to newest, with no gap', async () => {
+  it('a burst of more than one page but no more than the panel holds is shown whole, in two requests, with no gap', async () => {
     render(<DiagnosticsView />)
     await waitFor(() => expect(rows()).toHaveLength(6))
     // 450 lines arrive before the next poll: more than the 200 the panel asks for at a time.
@@ -79,9 +91,62 @@ describe('DiagnosticsView log panel', () => {
     fireEvent.click(screen.getByTitle('Refresh'))
     await waitFor(() => expect(rows()).toHaveLength(456))
     expect(msgs()).toEqual(gatewayLog.map((e) => e.message))
+    // The oldest page above the cursor, then the newest 300 (no cursor), which reach into the
+    // first page: one refresh, two requests.
     expect(logCalls().slice(1)).toEqual([
-      expect.stringContaining('after=6'), expect.stringContaining('after=206'), expect.stringContaining('after=406'),
+      expect.stringMatching(/lines=200.*after=6$/), expect.not.stringContaining('after='),
     ])
+    expect(logCalls()[2]).toContain('lines=300')
+    expect(gap()).toBeNull()
+  })
+
+  it('a backlog of exactly what the panel holds (500) comes whole, with no gap', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    for (let id = 7; id <= 506; id++) gatewayLog.push(entry(id, 'INFO'))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()[msgs().length - 1]).toBe('INFO line 506'))
+    expect(msgs()).toEqual(gatewayLog.slice(-500).map((e) => e.message))
+    expect(gap()).toBeNull()
+    // The two pages only meet (206, 207): the line after the first page settles it.
+    expect(logCalls().slice(1)).toEqual([
+      expect.stringContaining('after=6'), expect.stringMatching(/lines=300&moduleOnly=true$/), expect.stringMatching(/lines=1&.*after=206$/),
+    ])
+  })
+
+  it('a backlog of one more than the panel holds (501): the gap marker where the one line was skipped', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    for (let id = 7; id <= 507; id++) gatewayLog.push(entry(id, 'INFO'))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()[msgs().length - 1]).toBe('INFO line 507'))
+    // Line 207 is the one skipped.
+    expect(afterGap()).toBe('INFO line 208')
+    expect(msgs()).not.toContain('INFO line 207')
+  })
+
+  it('a backlog bigger than the panel holds: the newest lines at once, after a gap marker, and polling carries on from the newest', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    // 1994 lines before the next poll (a reconnect storm across many cameras).
+    for (let id = 7; id <= 2000; id++) gatewayLog.push(entry(id, 'INFO'))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    // The newest line is on screen after this one refresh, not 600 lines a refresh later.
+    await waitFor(() => expect(msgs()[msgs().length - 1]).toBe('INFO line 2000'))
+    // The page above the cursor, the newest 300, and the one-line probe that finds the gap.
+    expect(logCalls()).toHaveLength(4)
+    // The first page above the cursor, the marker, then the newest 300: 500 rows.
+    expect(msgs()).toEqual([...gatewayLog.slice(6, 206), ...gatewayLog.slice(-300)].map((e) => e.message))
+    expect(gap()).not.toBeNull()
+    expect(gap()!.textContent).toContain('Lines skipped')
+    expect(afterGap()).toBe('INFO line 1701')
+    expect(gap()!.previousElementSibling?.querySelector('.diag-logs-entry__msg')?.textContent).toBe('INFO line 206')
+    // The next refresh asks after the newest id, and the marker stays where the lines were skipped.
+    gatewayLog.push(entry(2001, 'WARN'))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()[msgs().length - 1]).toBe('WARN line 2001'))
+    expect(logCalls()[logCalls().length - 1]).toContain('after=2000')
+    expect(afterGap()).toBe('INFO line 1701')
   })
 
   it('after the gateway\'s log starts again (ids from 1), the panel shows the new log, once', async () => {
@@ -127,5 +192,44 @@ describe('DiagnosticsView log panel', () => {
     expect(logCalls()[logCalls().length - 1]).toContain('after=6')
     expect(screen.getByTitle('Resume live logs')).toBeTruthy()
     expect(screen.getByText('Paused')).toBeTruthy()
+  })
+
+  for (const [how, created] of [['missing', undefined], ['unchanged', '2026-12-26 03:43:04']] as const) {
+    it(`the log starts again (ids from 1) with logCreated ${how}: newestId below the cursor alone resets the panel`, async () => {
+      logCreated = created
+      render(<DiagnosticsView />)
+      await waitFor(() => expect(rows()).toHaveLength(6))
+      gatewayLog = [entry(1, 'INFO'), entry(2, 'ERROR')].map((e) => ({ ...e, message: `new ${e.message}` }))
+      fireEvent.click(screen.getByTitle('Refresh'))
+      await waitFor(() => expect(msgs()).toEqual(['new INFO line 1', 'new ERROR line 2']))
+      expect(logCalls().slice(1)).toEqual([expect.stringContaining('after=6'), expect.not.stringContaining('after=')])
+    })
+  }
+
+  it('a 403 from a stale CSRF token: a fresh token, the page asked for once more, and no permission note', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    gatewayLog.push(entry(7, 'ERROR'))
+    const before = logCalls().length
+    const tokens = vi.mocked(gatewayWriteHeaders).mock.calls.length
+    refusals = 1
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(rows()).toHaveLength(7))
+    expect(logCalls().slice(before)).toEqual([expect.stringContaining('after=6'), expect.stringContaining('after=6')])
+    expect(vi.mocked(resetCsrfToken)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(gatewayWriteHeaders).mock.calls.length).toBe(tokens + 2)
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('a 403 with a fresh token as well: the permission note, after exactly one more request', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    const before = logCalls().length
+    refusals = 5
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await screen.findByText('Only a gateway administrator (Write permission) can read the module log.')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(logCalls()).toHaveLength(before + 2)
+    expect(rows()).toHaveLength(6)
   })
 })

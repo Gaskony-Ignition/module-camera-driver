@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { Fragment, useState, useEffect, useCallback, useRef } from 'react'
 import { Activity, RefreshCw, Pause, Play, ArrowDownToLine } from 'lucide-react'
 import PageHeader from './PageHeader'
 import { API_ENDPOINTS } from '../constants/api'
@@ -47,6 +47,9 @@ function DiagnosticsView() {
   const lastEventIdRef = useRef<number>(0)
   // logCreated of the log the held entries came from (GatewayLogHandler): it names the log.
   const logCreatedRef = useRef<string | undefined>(undefined)
+  // The id of the first entry after lines the panel skipped (a backlog bigger than it holds).
+  const logGapRef = useRef<number | null>(null)
+  const [logGapBefore, setLogGapBefore] = useState<number | null>(null)
   const logBodyRef = useRef<HTMLDivElement>(null)
 
   // Note: polling timers are managed by useVisibilityAwarePolling below.
@@ -67,32 +70,57 @@ function DiagnosticsView() {
 
   // -- Log fetch -----------------------------------------------------------
 
+  // One page of the log route, or null when it gave none. The route needs the gateway's Write
+  // permission, and the gateway asks a session caller for its CSRF token on such routes, GETs
+  // included. A 403 can be a token from a session that has ended (a gateway restart, a new
+  // sign-in): it is dropped and the page asked for once more with a fresh one. Only a second 403
+  // means the caller lacks the permission.
+  const fetchLogPage = useCallback(async (after: number, lines: number): Promise<LogsResponse | null> => {
+    let url = `${API_ENDPOINTS.logsGateway}?lines=${lines}&moduleOnly=true`
+    if (after > 0) url += `&after=${after}`
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await apiFetch(url, { headers: await gatewayWriteHeaders() })
+      if (res.status === 403) {
+        resetCsrfToken()
+        continue
+      }
+      if (!res.ok) return null
+      setLogNote('')
+      const data: LogsResponse = await res.json()
+      return data.success ? data : null
+    }
+    setLogNote('Only a gateway administrator (Write permission) can read the module log.')
+    return null
+  }, [])
+
+  // Holds these entries (once each, oldest first, the newest MAX_LOG_ENTRIES) and moves the cursor
+  // past them. A repeated id would repeat a React key and leave rows behind on filtering (Refresh
+  // during a poll sends the same cursor twice).
+  const holdLogEntries = useCallback((entries: LogEntry[]) => {
+    if (entries.length === 0) return
+    lastEventIdRef.current = Math.max(lastEventIdRef.current, ...entries.map(e => e.id))
+    const byId = new Map(allLogsRef.current.map(e => [e.id, e]))
+    for (const e of entries) byId.set(e.id, e)
+    allLogsRef.current = [...byId.values()].sort((a, b) => a.id - b.id).slice(-MAX_LOG_ENTRIES)
+    // A gap with nothing held before it any more marks nothing.
+    if (logGapRef.current !== null && allLogsRef.current[0].id >= logGapRef.current) logGapRef.current = null
+    setLogGapBefore(logGapRef.current)
+    setModuleLogs([...allLogsRef.current])
+  }, [])
+
   // Pause stops the 10 s feed; Refresh (manual) still fetches the log once, and it stays paused.
+  // A refresh asks for the LOG_PAGE oldest entries above the cursor. When there are more, it asks
+  // for the newest MAX_LOG_ENTRIES - LOG_PAGE as well: a backlog up to MAX_LOG_ENTRIES (what the
+  // panel holds) comes whole, and a bigger one shows the newest lines at once, after a gap marker,
+  // instead of walking it oldest-first. At most three requests (a one-line probe tells a gap
+  // from two pages that just meet), four when the log starts again.
   const fetchLogs = useCallback(async (manual = false) => {
     if (logPaused && !manual) return
     try {
-      // With a cursor the route answers the oldest entries above it, oldest first. Ask again
-      // while it says hasMore, up to MAX_LOG_ENTRIES a poll, so a burst between polls leaves no
-      // gap (a longer one carries on at the next poll). Without a cursor it answers the newest.
-      for (let fetched = 0; fetched < MAX_LOG_ENTRIES;) {
+      for (;;) {
         const after = lastEventIdRef.current
-        let url = `${API_ENDPOINTS.logsGateway}?lines=${LOG_PAGE}&moduleOnly=true`
-        if (after > 0) {
-          url += `&after=${after}`
-        }
-
-        // The log route needs the gateway's Write permission, and the gateway asks a
-        // session caller for its CSRF token on such routes, GETs included.
-        const res = await apiFetch(url, { headers: await gatewayWriteHeaders() })
-        if (res.status === 403) {
-          resetCsrfToken()
-          setLogNote('Only a gateway administrator (Write permission) can read the module log.')
-          return
-        }
-        if (!res.ok) return
-        setLogNote('')
-        const data: LogsResponse = await res.json()
-        if (!data.success) return
+        const data = await fetchLogPage(after, LOG_PAGE)
+        if (!data) return
         const created = typeof data.logCreated === 'string' ? data.logCreated : undefined
         const newLog = (typeof data.newestId === 'number' && data.newestId < after)
           || (created !== undefined && logCreatedRef.current !== undefined && created !== logCreatedRef.current)
@@ -103,28 +131,41 @@ function DiagnosticsView() {
           // entries, or all of them. logCreated tells even once the new log has passed the cursor.
           lastEventIdRef.current = 0
           allLogsRef.current = []
+          logGapRef.current = null
+          setLogGapBefore(null)
           setModuleLogs([])
           continue
         }
-        const newEntries: LogEntry[] = data.entries || []
+        const page: LogEntry[] = data.entries || []
+        holdLogEntries(page)
+        if (after === 0 || !data.hasMore || page.length === 0) return
 
-        if (newEntries.length > 0) {
-          // The next request asks for what came after the newest id seen, and an entry is held
-          // once, oldest first: a repeated id would repeat a React key and leave rows behind on
-          // filtering (Refresh during a poll sends the same cursor twice).
-          lastEventIdRef.current = Math.max(lastEventIdRef.current, ...newEntries.map(e => e.id))
-          const byId = new Map(allLogsRef.current.map(e => [e.id, e]))
-          for (const e of newEntries) byId.set(e.id, e)
-          allLogsRef.current = [...byId.values()].sort((a, b) => a.id - b.id).slice(-MAX_LOG_ENTRIES)
-          setModuleLogs([...allLogsRef.current])
+        const tailLines = MAX_LOG_ENTRIES - LOG_PAGE
+        const newest = await fetchLogPage(0, tailLines)
+        if (!newest) return
+        // Another log by now: the next refresh resets on its first page.
+        if (typeof newest.logCreated === 'string' && newest.logCreated !== logCreatedRef.current) return
+        const tail: LogEntry[] = newest.entries || []
+        if (tail.length === 0) return
+        const pageTop = Math.max(...page.map(e => e.id))
+        const tailBottom = Math.min(...tail.map(e => e.id))
+        // Fewer than asked for is every line of the module's there is, and newest lines that reach
+        // down into the first page meet it. Otherwise only the line after the first page tells
+        // whether any were skipped between the two (ids are shared with other loggers).
+        if (tail.length >= tailLines && tailBottom > pageTop) {
+          const next = await fetchLogPage(pageTop, 1)
+          if (!next) return
+          if (typeof next.logCreated === 'string' && next.logCreated !== logCreatedRef.current) return
+          const nextId = next.entries?.[0]?.id
+          if (nextId !== undefined && nextId < tailBottom) logGapRef.current = tailBottom
         }
-        fetched += newEntries.length
-        if (after === 0 || !data.hasMore || newEntries.length === 0) break
+        holdLogEntries(tail)
+        return
       }
     } catch {
       // silently ignore -- log panel is non-critical
     }
-  }, [logPaused])
+  }, [logPaused, fetchLogPage, holdLogEntries])
 
   // -- Auto-scroll to bottom when new entries arrive -----------------------
 
@@ -372,7 +413,13 @@ function DiagnosticsView() {
             <div className="diag-logs-empty">No log entries found</div>
           ) : (
             filteredLogs.map((entry, idx) => (
-              <div key={entry.id || idx} className="diag-logs-entry">
+              <Fragment key={entry.id || idx}>
+              {logGapBefore !== null && entry.id >= logGapBefore && (idx === 0 || filteredLogs[idx - 1].id < logGapBefore) && (
+                <div className="diag-logs-gap" role="separator" aria-label="Skipped log lines">
+                  Lines skipped: more arrived than this panel holds ({MAX_LOG_ENTRIES}). The newest follow; the gateway&apos;s own log has them all.
+                </div>
+              )}
+              <div className="diag-logs-entry">
                 <span className="diag-logs-entry__ts">
                   {new Date(entry.timestampMs).toLocaleString()}
                 </span>
@@ -381,6 +428,7 @@ function DiagnosticsView() {
                 </span>
                 <span className="diag-logs-entry__msg">{entry.message}</span>
               </div>
+              </Fragment>
             ))
           )}
         </div>
