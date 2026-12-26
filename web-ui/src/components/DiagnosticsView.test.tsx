@@ -174,6 +174,36 @@ describe('DiagnosticsView log panel', () => {
     expect(afterGap()).toBe('INFO line 1701')
   })
 
+  // A gap marker after line 206, with the newest 300 (1701..2000) below it.
+  const toGap = async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    for (let id = 7; id <= 2000; id++) gatewayLog.push(entry(id, 'INFO'))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(afterGap()).toBe('INFO line 1701'))
+  }
+
+  it('the log starts again after a gap: the marker goes with the old log and does not come back on the new one', async () => {
+    await toGap()
+    // A new log that is past the old gap id (1701) by the next refresh.
+    gatewayLog = Array.from({ length: 1800 }, (_, i) => ({ ...entry(i + 1, 'INFO'), message: `new line ${i + 1}` }))
+    logCreated = '2026-12-26 03:45:55'
+    fireEvent.click(screen.getByTitle('Refresh'))
+    // The reset, then the new log's newest 200 (1601..1800) from no cursor.
+    await waitFor(() => expect(msgs()).toEqual(gatewayLog.slice(-200).map((e) => e.message)))
+    expect(gap()).toBeNull()
+  })
+
+  it('500 more lines after a gap: the marker goes once the lines before it have scrolled out', async () => {
+    await toGap()
+    for (let id = 2001; id <= 2500; id++) gatewayLog.push(entry(id, 'INFO'))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()[msgs().length - 1]).toBe('INFO line 2500'))
+    // 2001..2500 meet (the probe finds 2201): the panel holds them only, all after the old gap.
+    expect(msgs()).toEqual(gatewayLog.slice(-500).map((e) => e.message))
+    expect(gap()).toBeNull()
+  })
+
   it('a Refresh while a refresh is in flight waits for it: one request per cursor, and the gap marker where the lines were skipped', async () => {
     render(<DiagnosticsView />)
     await waitFor(() => expect(rows()).toHaveLength(6))
