@@ -10,13 +10,13 @@
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import DiagnosticsView from './DiagnosticsView'
-import { apiFetch, gatewayWriteHeaders, resetCsrfToken } from '../utils/apiClient'
+import { apiFetch, gatewayWriteAuth, resetCsrfToken } from '../utils/apiClient'
 import type { LogEntry } from '../types/device'
 
 vi.mock('../utils/apiClient', () => ({
   apiGet: vi.fn().mockRejectedValue(new Error('not under test')),
   apiFetch: vi.fn(),
-  gatewayWriteHeaders: vi.fn().mockResolvedValue({}),
+  gatewayWriteAuth: vi.fn().mockResolvedValue({ headers: {}, sessionUnavailable: false }),
   resetCsrfToken: vi.fn(),
 }))
 
@@ -80,7 +80,7 @@ describe('DiagnosticsView log panel', () => {
     logCreated = '2026-12-26 03:43:04'
     refusals = 0
     vi.mocked(resetCsrfToken).mockClear()
-    vi.mocked(gatewayWriteHeaders).mockClear()
+    vi.mocked(gatewayWriteAuth).mockClear()
     vi.mocked(apiFetch).mockReset()
     held = null
     onRequest = null
@@ -334,7 +334,7 @@ describe('DiagnosticsView log panel', () => {
     await waitFor(() => expect(rows()).toHaveLength(6))
     gatewayLog.push(entry(7, 'ERROR'))
     const before = logCalls().length
-    const tokens = vi.mocked(gatewayWriteHeaders).mock.calls.length
+    const tokens = vi.mocked(gatewayWriteAuth).mock.calls.length
     refusals = 1
     // The retry's answer waits until the panel has been looked at between the 403 and it.
     const release = hold((u) => u.includes('after=6') && refusals === 0)
@@ -347,7 +347,7 @@ describe('DiagnosticsView log panel', () => {
     await waitFor(() => expect(rows()).toHaveLength(7))
     expect(logCalls().slice(before)).toEqual([expect.stringContaining('after=6'), expect.stringContaining('after=6')])
     expect(vi.mocked(resetCsrfToken)).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(gatewayWriteHeaders).mock.calls.length).toBe(tokens + 2)
+    expect(vi.mocked(gatewayWriteAuth).mock.calls.length).toBe(tokens + 2)
     expect(screen.queryByRole('status')).toBeNull()
   })
 

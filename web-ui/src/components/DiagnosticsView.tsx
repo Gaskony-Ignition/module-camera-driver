@@ -2,7 +2,7 @@ import { Fragment, useState, useEffect, useCallback, useRef } from 'react'
 import { Activity, RefreshCw, Pause, Play, ArrowDownToLine } from 'lucide-react'
 import PageHeader from './PageHeader'
 import { API_ENDPOINTS } from '../constants/api'
-import { gatewayWriteHeaders, resetCsrfToken, apiFetch, apiGet } from '../utils/apiClient'
+import { gatewayWriteAuth, resetCsrfToken, apiFetch, apiGet } from '../utils/apiClient'
 import { formatUptime } from '../utils/format'
 import { useVisibilityAwarePolling } from '../hooks/useVisibilityAwarePolling'
 import type {
@@ -23,6 +23,8 @@ const LOG_POLL_MS = 10_000
 const DIAG_POLL_MS = 5_000
 const MAX_LOG_ENTRIES = 500
 const LOG_PAGE = 200
+const LOG_NOTE_NO_PERMISSION = 'Only a gateway administrator (Write permission) can read the module log.'
+const LOG_NOTE_NO_SESSION = 'The gateway session could not be read, so the log could not be asked for. Trying again at the next refresh.'
 
 /** Returns a CSS colour class name for a progress bar percentage. */
 function barColourClass(pct: number): string {
@@ -74,13 +76,19 @@ function DiagnosticsView() {
   // permission, and the gateway asks a session caller for its CSRF token on such routes, GETs
   // included. A 403 can be a token from a session that has ended (a gateway restart, a new
   // sign-in): it is dropped and the page asked for once more with a fresh one. Only a second 403
-  // means the caller lacks the permission.
+  // means the caller lacks the permission, and only when it carried a token: a request sent
+  // without one because the session could not be read (a 5 s timeout, a 503 while the gateway
+  // starts) is refused too, and says nothing about the permission. Then the note says so, and the
+  // next refresh asks the session again (a failed session request is not kept).
   const fetchLogPage = useCallback(async (after: number, lines: number): Promise<LogsResponse | null> => {
     let url = `${API_ENDPOINTS.logsGateway}?lines=${lines}&moduleOnly=true`
     if (after > 0) url += `&after=${after}`
+    let noSession = false
     for (let attempt = 0; attempt < 2; attempt++) {
-      const res = await apiFetch(url, { headers: await gatewayWriteHeaders() })
+      const { headers, sessionUnavailable } = await gatewayWriteAuth()
+      const res = await apiFetch(url, { headers })
       if (res.status === 403) {
+        noSession = sessionUnavailable
         resetCsrfToken()
         continue
       }
@@ -89,7 +97,7 @@ function DiagnosticsView() {
       const data: LogsResponse = await res.json()
       return data.success ? data : null
     }
-    setLogNote('Only a gateway administrator (Write permission) can read the module log.')
+    setLogNote(noSession ? LOG_NOTE_NO_SESSION : LOG_NOTE_NO_PERMISSION)
     return null
   }, [])
 

@@ -184,8 +184,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Diagnostics log stopped refreshing, Refresh did nothing, and PTZ commands from the camera
   panel's PTZ pad never went out. The token was fetched once with no timeout and the pending
   request kept for the page. It now times out after 5 s, as the module's other requests do,
-  and a request that times out, fails or is answered with an error status is not kept: that
-  write goes out without a token, and the next one asks for the token again.
+  and a request that times out, fails or is answered with an error status is not kept: the
+  next write asks for the token again.
+- Diagnostics log: when the session could not be read twice in a row (a 5 s timeout, or a 503
+  while the gateway starts), the request went without a CSRF token, the gateway refused it
+  (403), and an administrator was told "Only a gateway administrator (Write permission) can
+  read the module log." The permission note is now shown only for a 403 to a request that
+  carried a token; otherwise the panel says the gateway session could not be read, and the
+  next refresh tries again.
+- Connection Browser PTZ pad: a command refused (403) for a stale CSRF token (after a gateway
+  restart or a new sign-in) is sent once more with a fresh token, as the log panel does. A
+  Stop on release used to be lost with a "PTZ command failed (HTTP 403)" toast, and the camera
+  kept moving until its own timeout. A command is not sent again once a newer one has gone
+  out, so a late move cannot set the camera moving after its Stop.
 - Connection Browser Live View: a 2x2 grid now fits whole at 1366 x 640 with no page scroll.
   The app used to grow to its content's height inside the gateway page, so the gateway page
   scrolled (and the status bar went with it) instead of the module's own content area; it is

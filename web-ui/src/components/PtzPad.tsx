@@ -35,17 +35,31 @@ function PtzPad({ deviceName }: PtzPadProps) {
     showToast(message, 'error')
   }, [])
 
+  // Each command sent, newest last: a retry goes out only while its command is still the newest.
+  const sent = useRef(0)
+
+  // A 403 can be a CSRF token from a session that has ended (a gateway restart, a new sign-in) or
+  // one the session could not give: the token is dropped and the command sent once more with a
+  // fresh one, so a Stop on release still reaches the camera. Not when a newer command has been
+  // sent meanwhile: a move sent again after the Stop that followed it would start the camera
+  // moving again, and a Stop sent again after a new move would stop that one.
   const post = useCallback((url: string) => {
-    gatewayWriteHeaders()
-      .then(headers => apiFetch(url, { method: 'POST', headers }))
-      .then(async response => {
-        if (response.status === 403) resetCsrfToken()
-        if (!response.ok) {
-          const text = (await response.text().catch(() => '')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
-          report(`PTZ command failed (HTTP ${response.status})${text ? `: ${text.slice(0, 160)}` : ''}`)
+    const mine = ++sent.current
+    const send = async (retry: boolean): Promise<void> => {
+      const response = await apiFetch(url, { method: 'POST', headers: await gatewayWriteHeaders() })
+      if (response.status === 403) {
+        resetCsrfToken()
+        if (retry) {
+          if (sent.current === mine) await send(false)
+          return
         }
-      })
-      .catch((e: unknown) => report(`PTZ command failed: ${e instanceof Error ? e.message : String(e)}`))
+      }
+      if (!response.ok) {
+        const text = (await response.text().catch(() => '')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+        report(`PTZ command failed (HTTP ${response.status})${text ? `: ${text.slice(0, 160)}` : ''}`)
+      }
+    }
+    send(true).catch((e: unknown) => report(`PTZ command failed: ${e instanceof Error ? e.message : String(e)}`))
   }, [report])
 
   const clearHold = useCallback(() => {

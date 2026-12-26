@@ -5,7 +5,10 @@
  *
  * - The CSRF session request (GET /data/app/session) has a timeout and a failed one is not
  *   cached: before 4.0.0 one that never answered hung every later log refresh, Refresh and PTZ
- *   command until the page was reloaded (review r4 finding 1).
+ *   command until the page was reloaded (review r4 finding 1). The log route refuses a request
+ *   without the token (403), as the gateway does for a session caller (tests/security.test.js),
+ *   and when the session could not be read the panel says so, not that the permission is
+ *   missing (review r5 findings 1 and 3).
  * - A poll that comes while a refresh runs is skipped, not queued for a re-run as a Refresh is
  *   (review r4 finding 2).
  *
@@ -62,6 +65,10 @@ const fetchStub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Pr
     return json({ csrfToken: 'tok' })
   }
   if (url.includes('/logs/gateway')) {
+    // The gateway refuses a session caller's request without its CSRF token.
+    if (!(init?.headers as Record<string, string> | undefined)?.['X-CSRF-Token']) {
+      return { ok: false, status: 403, json: async () => ({}), text: async () => 'Missing or wrong X-CSRF-Token header' } as unknown as Response
+    }
     if (held) {
       const gate = held
       held = null
@@ -77,6 +84,8 @@ const callsTo = (part: string) => fetchStub.mock.calls.filter(([u]) => String(u)
 const logCalls = () => callsTo('/logs/gateway')
 const headersOf = (call: Parameters<typeof fetchStub>) => (call[1]?.headers ?? {}) as Record<string, string>
 const rows = () => document.querySelectorAll('.diag-logs-entry')
+const note = () => screen.queryByRole('status')?.textContent ?? null
+const NO_SESSION = 'The gateway session could not be read, so the log could not be asked for. Trying again at the next refresh.'
 // Runs timers due in the next `ms` and the promises they settle, inside act.
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
@@ -103,7 +112,7 @@ describe('DiagnosticsView log panel on fake timers (real apiClient)', () => {
     vi.useRealTimers()
   })
 
-  it('a session request that never answers times out and is not kept: the log still loads and a later Refresh asks for the token again', async () => {
+  it('a session request that never answers times out and is not kept: the refused tokenless request is sent again with a fresh token, and the log loads', async () => {
     sessionStalls = 1
     const { default: View } = await import('./DiagnosticsView')
     render(<View />)
@@ -113,36 +122,58 @@ describe('DiagnosticsView log panel on fake timers (real apiClient)', () => {
     expect(logCalls()).toHaveLength(0)
     await advance(4_900)
     expect(logCalls()).toHaveLength(0)
-    // At 5 s the session request is given up: the refresh goes on without a token.
+    // At 5 s the session request is given up and the request goes without a token: refused. The
+    // session is asked again (the stalled request was not kept), and the request sent again
+    // with the token it gives.
     await advance(200)
-    expect(logCalls()).toHaveLength(1)
-    expect(headersOf(logCalls()[0])).toEqual({})
-    expect(rows()).toHaveLength(6)
-
-    // The stalled answer was not cached: a Refresh asks for the token again, gets one this time,
-    // and its log request goes out with it.
-    gatewayLog.push(entry(7))
-    fireEvent.click(screen.getByTitle('Refresh'))
-    await advance(0)
     expect(callsTo('/data/app/session')).toHaveLength(2)
     expect(logCalls()).toHaveLength(2)
-    expect(String(logCalls()[1][0])).toContain('after=6')
+    expect(headersOf(logCalls()[0])).toEqual({})
     expect(headersOf(logCalls()[1])).toEqual({ 'X-CSRF-Token': 'tok' })
-    expect(rows()).toHaveLength(7)
+    expect(rows()).toHaveLength(6)
+    expect(note()).toBeNull()
   })
 
-  it('a session request answered with an error status is not kept either: the next Refresh asks for the token again', async () => {
-    sessionErrors = 1
+  it('two session requests in a row that never answer: no permission note but the session note, and the next poll loads the log', async () => {
+    sessionStalls = 2
+    const { default: View } = await import('./DiagnosticsView')
+    render(<View />)
+    await advance(5_100)
+    expect(logCalls()).toHaveLength(1)
+    expect(note()).toBeNull()
+    // The second session request is given up at 10 s: the request is refused again, both times
+    // without a token. The 10 s poll came while this refresh ran, and was skipped.
+    await advance(5_000)
+    expect(callsTo('/data/app/session')).toHaveLength(2)
+    expect(logCalls()).toHaveLength(2)
+    expect(logCalls().map(headersOf)).toEqual([{}, {}])
+    expect(rows()).toHaveLength(0)
+    expect(note()).toBe(NO_SESSION)
+    // The 20 s poll asks the session again, gets the token, and the log loads; the note goes.
+    await advance(10_000)
+    expect(callsTo('/data/app/session')).toHaveLength(3)
+    expect(logCalls()).toHaveLength(3)
+    expect(headersOf(logCalls()[2])).toEqual({ 'X-CSRF-Token': 'tok' })
+    expect(rows()).toHaveLength(6)
+    expect(note()).toBeNull()
+  })
+
+  it('two session requests in a row answered with an error status: the session note, not the permission note; the next Refresh loads the log', async () => {
+    sessionErrors = 2
     const { default: View } = await import('./DiagnosticsView')
     render(<View />)
     await advance(0)
-    expect(logCalls()).toHaveLength(1)
-    expect(headersOf(logCalls()[0])).toEqual({})
+    expect(callsTo('/data/app/session')).toHaveLength(2)
+    expect(logCalls().map(headersOf)).toEqual([{}, {}])
+    expect(rows()).toHaveLength(0)
+    expect(note()).toBe(NO_SESSION)
     fireEvent.click(screen.getByTitle('Refresh'))
     await advance(0)
-    expect(callsTo('/data/app/session')).toHaveLength(2)
-    expect(logCalls()).toHaveLength(2)
-    expect(headersOf(logCalls()[1])).toEqual({ 'X-CSRF-Token': 'tok' })
+    expect(callsTo('/data/app/session')).toHaveLength(3)
+    expect(logCalls()).toHaveLength(3)
+    expect(headersOf(logCalls()[2])).toEqual({ 'X-CSRF-Token': 'tok' })
+    expect(rows()).toHaveLength(6)
+    expect(note()).toBeNull()
   })
 
   it('a 10 s poll that comes while a Refresh is held is skipped: no request is made for it once the Refresh ends', async () => {

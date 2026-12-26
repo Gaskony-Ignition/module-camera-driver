@@ -137,6 +137,37 @@ test('Cameras: Stream plays inline, the PTZ pad moves the camera, Stop ends it',
   await inline.waitFor({ state: 'detached' });
 });
 
+// A stale CSRF token (the session ended: a gateway restart, a new sign-in) on the Stop: the page's
+// next Stop leaves with a wrong X-CSRF-Token, which the gateway refuses (403). The pad drops the
+// token, asks the session again and sends the Stop once more, which reaches the camera.
+test('Cameras: a PTZ Stop refused for a stale CSRF token is sent again with a fresh one and reaches the camera', async () => {
+  await view('Cameras');
+  await card(PTZ).getByRole('button', { name: /^Stream$/ }).first().click();
+  const inline = page.locator('.inline-stream-wrapper');
+  await inline.waitFor({ timeout: 30000 });
+  const isStop = (u) => u.includes(`${D}/ptz/stop`);
+  const answers = [];
+  const onResponse = (r) => { if (isStop(r.url()) && r.request().method() === 'POST') answers.push({ status: r.status(), token: r.request().headers()['x-csrf-token'] }); };
+  page.on('response', onResponse);
+  const stopUrl = (u) => isStop(u.href);
+  await page.route(stopUrl, (route) => route.continue({ headers: { ...route.request().headers(), 'x-csrf-token': 'stale-token' } }), { times: 1 });
+  try {
+    await t.camReset();
+    await page.getByRole('button', { name: 'Stop PTZ movement' }).click();
+    await t.until(async () => (await t.camLog()).log.some((e) => e.op === 'Stop'), 10000, 'the Stop sent again reaching the camera');
+    await t.until(async () => answers.length >= 2, 5000, 'two Stop answers');
+    assert.deepStrictEqual(answers.map((a) => a.status), [403, 200], 'the gateway refuses the stale token, then takes the fresh one');
+    assert.ok(answers[1].token && answers[1].token !== 'stale-token', 'the Stop was sent again with a fresh token');
+    assert.strictEqual((await t.camLog()).log.filter((e) => e.op === 'Stop').length, 1, 'one Stop at the camera');
+    assert.strictEqual(await toast().getByText(/PTZ command failed/).count(), 0, 'no failure shown for the stale token');
+  } finally {
+    page.off('response', onResponse);
+    await page.unroute(stopUrl).catch(() => {});
+  }
+  await inline.getByRole('button', { name: 'Stop', exact: true }).click();
+  await inline.waitFor({ state: 'detached' });
+});
+
 test('Inline stream: Copy gateway URL and Copy direct URI copy the URLs shown, without credentials', async () => {
   await view('Cameras');
   await card(PTZ).getByRole('button', { name: /^Stream$/ }).first().click();
@@ -360,6 +391,46 @@ test('Diagnostics: the administrator sees this module\'s log; Refresh, pause and
   await page.getByTitle(/Auto-scroll enabled/).click();
   await page.getByTitle(/Auto-scroll disabled/).waitFor();
   await page.getByTitle(/Auto-scroll disabled/).click();
+});
+
+// The session could not be read (here 503, as while the gateway starts): the panel's request goes
+// without a CSRF token and the gateway refuses it (403). That says nothing about the permission:
+// an administrator gets the session note, not the permission note, and the next Refresh, with
+// the session readable again, shows the log. The page's cached token is first made stale (one
+// log request with a wrong token, refused), so the panel asks the session.
+test('Diagnostics: when the gateway session cannot be read the administrator gets the session note, not the permission note, and the next Refresh loads the log', async () => {
+  await view('Diagnostics');
+  const log = page.getByRole('log', { name: 'Gateway log entries' });
+  await t.until(async () => /gaskony|Camera/i.test(await log.innerText()), 30000, 'log lines');
+  const pause = page.getByTitle('Pause live logs');
+  await pause.click();
+  await page.getByTitle('Resume live logs').waitFor();
+  const isLog = (u) => u.includes(`${D}/logs/gateway`);
+  const isSession = (u) => u.pathname === '/data/app/session';
+  const answers = [];
+  const onResponse = (r) => { if (isLog(r.url())) answers.push(r.status()); };
+  const logUrl = (u) => isLog(u.href);
+  await page.route(logUrl, (route) => route.continue({ headers: { ...route.request().headers(), 'x-csrf-token': 'stale-token' } }), { times: 1 });
+  await page.route(isSession, (route) => route.fulfill({ status: 503, body: 'starting' }));
+  page.on('response', onResponse);
+  try {
+    await page.getByRole('button', { name: 'Refresh' }).click();
+    const note = page.locator('.diag-logs-note[role="status"]');
+    await note.getByText('The gateway session could not be read').waitFor({ timeout: 15000 });
+    assert.deepStrictEqual(answers, [403, 403], 'the stale token and then no token, each refused');
+    assert.strictEqual(await page.getByText('Only a gateway administrator (Write permission) can read the module log.').count(), 0);
+    await page.unroute(isSession);
+    await Promise.all([
+      page.waitForResponse((r) => isLog(r.url()) && r.status() === 200, { timeout: 10000 }),
+      page.getByRole('button', { name: 'Refresh' }).click(),
+    ]);
+    await note.waitFor({ state: 'detached', timeout: 5000 });
+  } finally {
+    page.off('response', onResponse);
+    await page.unroute(logUrl).catch(() => {});
+    await page.unroute(isSession).catch(() => {});
+    await page.getByTitle('Resume live logs').click().catch(() => {});
+  }
 });
 
 test('Diagnostics: the level filter shows only that level', async () => {

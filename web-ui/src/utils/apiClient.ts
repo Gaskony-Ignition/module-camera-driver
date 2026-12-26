@@ -34,7 +34,14 @@ export async function apiPost<T>(url: string, body: unknown): Promise<T> {
   return res.json() as Promise<T>
 }
 
-let csrfPromise: Promise<string | null> | null = null
+// The session's answer: its CSRF token (null when the caller has no session token to send), or
+// unavailable when the session could not be read at all.
+interface CsrfAnswer {
+  token: string | null
+  unavailable: boolean
+}
+
+let csrfPromise: Promise<CsrfAnswer> | null = null
 
 /**
  * The gateway web session's CSRF token. The gateway's own web UI reads it from
@@ -43,13 +50,13 @@ let csrfPromise: Promise<string | null> | null = null
  *
  * The answer is cached for the page, but only a definite one: a session request that times out
  * (DEFAULT_TIMEOUT, as apiFetch; the signal also ends a stalled body read), fails on the network
- * or is answered with an error status resolves null for this caller and is forgotten, so the next
- * write asks again. Caching a stalled request would hang every later write (the Diagnostics log,
- * its Refresh, PtzPad) until the page was reloaded.
+ * or is answered with an error status is unavailable for this caller and is forgotten, so the
+ * next write asks again. Caching a stalled request would hang every later write (the Diagnostics
+ * log, its Refresh, PtzPad) until the page was reloaded.
  */
-function csrfToken(): Promise<string | null> {
+function csrfToken(): Promise<CsrfAnswer> {
   if (!csrfPromise) {
-    const pending: Promise<string | null> = fetch('/data/app/session', {
+    const pending: Promise<CsrfAnswer> = fetch('/data/app/session', {
       credentials: 'same-origin',
       signal: AbortSignal.timeout(DEFAULT_TIMEOUT),
     })
@@ -57,20 +64,29 @@ function csrfToken(): Promise<string | null> {
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
         return r.json()
       })
-      .then(j => (j && typeof j.csrfToken === 'string' ? j.csrfToken : null))
+      .then(j => ({ token: j && typeof j.csrfToken === 'string' ? j.csrfToken : null, unavailable: false }))
       .catch(() => {
         if (csrfPromise === pending) csrfPromise = null
-        return null
+        return { token: null, unavailable: true }
       })
     csrfPromise = pending
   }
   return csrfPromise
 }
 
+/**
+ * Headers for a state-changing request to the module's routes (the CSRF token), and whether the
+ * session could not be read. A session caller's write without the token is refused (403) just as
+ * one from a caller without the permission is: `sessionUnavailable` tells the two apart.
+ */
+export async function gatewayWriteAuth(): Promise<{ headers: Record<string, string>, sessionUnavailable: boolean }> {
+  const { token, unavailable } = await csrfToken()
+  return { headers: token ? { 'X-CSRF-Token': token } : {}, sessionUnavailable: unavailable }
+}
+
 /** Headers for a state-changing request to the module's routes (the CSRF token). */
 export async function gatewayWriteHeaders(): Promise<Record<string, string>> {
-  const token = await csrfToken()
-  return token ? { 'X-CSRF-Token': token } : {}
+  return (await gatewayWriteAuth()).headers
 }
 
 /** Forget the cached token (after a 403, when the session may have been renewed). */
