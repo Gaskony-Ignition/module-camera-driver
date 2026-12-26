@@ -195,8 +195,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connection Browser PTZ pad: a command refused (403) for a stale CSRF token (after a gateway
   restart or a new sign-in) is sent once more with a fresh token, as the log panel does. A
   Stop on release used to be lost with a "PTZ command failed (HTTP 403)" toast, and the camera
-  kept moving until its own timeout. A command is not sent again once a newer one has gone
-  out, so a late move cannot set the camera moving after its Stop.
+  kept moving until its own timeout. A command goes out, the first time or again, only while
+  it is still the newest one: this is checked once its token has come, just before the request
+  is sent, so a move cannot follow its Stop and set the camera moving again (the two requests
+  run side by side at the gateway, in either order). A Stop pressed while a move still waits
+  for its token goes out alone.
 - Connection Browser Live View: a 2x2 grid now fits whole at 1366 x 640 with no page scroll.
   The app used to grow to its content's height inside the gateway page, so the gateway page
   scrolled (and the status bar went with it) instead of the module's own content area; it is

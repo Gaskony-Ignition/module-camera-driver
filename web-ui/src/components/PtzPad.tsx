@@ -40,17 +40,22 @@ function PtzPad({ deviceName }: PtzPadProps) {
 
   // A 403 can be a CSRF token from a session that has ended (a gateway restart, a new sign-in) or
   // one the session could not give: the token is dropped and the command sent once more with a
-  // fresh one, so a Stop on release still reaches the camera. Not when a newer command has been
-  // sent meanwhile: a move sent again after the Stop that followed it would start the camera
-  // moving again, and a Stop sent again after a new move would stop that one.
+  // fresh one, so a Stop on release still reaches the camera. A command goes out (first time or
+  // again) only while it is still the newest: a move sent after the Stop that followed it would
+  // start the camera moving again, and a Stop sent after a new move would stop that one.
   const post = useCallback((url: string) => {
     const mine = ++sent.current
     const send = async (retry: boolean): Promise<void> => {
-      const response = await apiFetch(url, { method: 'POST', headers: await gatewayWriteHeaders() })
+      const headers = await gatewayWriteHeaders()
+      // Checked here, once the token has come and just before the request goes: a Stop pressed
+      // while a move waited for its token would otherwise go out just after that move, and the
+      // gateway may run the two in either order.
+      if (sent.current !== mine) return
+      const response = await apiFetch(url, { method: 'POST', headers })
       if (response.status === 403) {
         resetCsrfToken()
         if (retry) {
-          if (sent.current === mine) await send(false)
+          await send(false)
           return
         }
       }
