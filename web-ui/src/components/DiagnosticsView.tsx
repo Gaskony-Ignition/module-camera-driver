@@ -22,6 +22,7 @@ const LEVEL_FILTERS: LevelFilter[] = ['ALL', 'ERROR', 'WARN', 'INFO', 'DEBUG']
 const LOG_POLL_MS = 10_000
 const DIAG_POLL_MS = 5_000
 const MAX_LOG_ENTRIES = 500
+const LOG_PAGE = 200
 
 /** Returns a CSS colour class name for a progress bar percentage. */
 function barColourClass(pct: number): string {
@@ -67,36 +68,42 @@ function DiagnosticsView() {
   const fetchLogs = useCallback(async () => {
     if (logPaused) return
     try {
-      let url = `${API_ENDPOINTS.logsGateway}?lines=200&moduleOnly=true`
-      if (lastEventIdRef.current > 0) {
-        url += `&after=${lastEventIdRef.current}`
-      }
+      // With a cursor the route answers the oldest entries above it, oldest first. Ask again
+      // while it says hasMore, up to MAX_LOG_ENTRIES a poll, so a burst between polls leaves no
+      // gap (a longer one carries on at the next poll). Without a cursor it answers the newest.
+      for (let fetched = 0; fetched < MAX_LOG_ENTRIES;) {
+        const after = lastEventIdRef.current
+        let url = `${API_ENDPOINTS.logsGateway}?lines=${LOG_PAGE}&moduleOnly=true`
+        if (after > 0) {
+          url += `&after=${after}`
+        }
 
-      // The log route needs the gateway's Write permission, and the gateway asks a
-      // session caller for its CSRF token on such routes, GETs included.
-      const res = await apiFetch(url, { headers: await gatewayWriteHeaders() })
-      if (res.status === 403) {
-        resetCsrfToken()
-        setLogNote('Only a gateway administrator (Write permission) can read the module log.')
-        return
-      }
-      if (!res.ok) return
-      setLogNote('')
-      const data: LogsResponse = await res.json()
-
-      if (data.success) {
+        // The log route needs the gateway's Write permission, and the gateway asks a
+        // session caller for its CSRF token on such routes, GETs included.
+        const res = await apiFetch(url, { headers: await gatewayWriteHeaders() })
+        if (res.status === 403) {
+          resetCsrfToken()
+          setLogNote('Only a gateway administrator (Write permission) can read the module log.')
+          return
+        }
+        if (!res.ok) return
+        setLogNote('')
+        const data: LogsResponse = await res.json()
+        if (!data.success) return
         const newEntries: LogEntry[] = data.entries || []
 
         if (newEntries.length > 0) {
-          // The route answers newest first. The next poll asks for what came after the newest
-          // id seen (the batch's last entry is its oldest), and an entry is held once, oldest
-          // first: a repeated id would repeat a React key and leave rows behind on filtering.
+          // The next request asks for what came after the newest id seen, and an entry is held
+          // once, oldest first: a repeated id would repeat a React key and leave rows behind on
+          // filtering (Refresh during a poll sends the same cursor twice).
           lastEventIdRef.current = Math.max(lastEventIdRef.current, ...newEntries.map(e => e.id))
           const byId = new Map(allLogsRef.current.map(e => [e.id, e]))
           for (const e of newEntries) byId.set(e.id, e)
           allLogsRef.current = [...byId.values()].sort((a, b) => a.id - b.id).slice(-MAX_LOG_ENTRIES)
           setModuleLogs([...allLogsRef.current])
         }
+        fetched += newEntries.length
+        if (after === 0 || !data.hasMore || newEntries.length === 0) break
       }
     } catch {
       // silently ignore -- log panel is non-critical

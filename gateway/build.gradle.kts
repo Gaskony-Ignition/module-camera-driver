@@ -91,6 +91,10 @@ dependencies {
     // SLF4J for test logging
     testImplementation(libs.slf4j.api)
     testRuntimeOnly(libs.slf4j.simple)
+
+    // GatewayLogHandlerTest reads a real system_logs.idb-shaped SQLite file (the gateway ships
+    // the driver at run time, so the module itself does not).
+    testImplementation(libs.sqlite.jdbc)
 }
 
 // ── Bundled streaming binaries (go2rtc + ffmpeg) ─────────────────────────────

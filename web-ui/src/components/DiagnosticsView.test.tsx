@@ -1,5 +1,7 @@
 /**
- * The Diagnostics log panel polls GET /logs/gateway, which answers newest first. The 4.0.0
+ * The Diagnostics log panel polls GET /logs/gateway. Without `after` the route answers the
+ * newest entries, newest first; with `after`, the oldest entries above it, oldest first, and
+ * hasMore when it hit `lines` (GatewayLogHandler, GatewayLogHandlerTest). The 4.0.0
  * release run on Ignition 2027 caught the level filter leaving other levels' rows on screen:
  * the panel took the batch's last (oldest) id as its `after` cursor, so each poll fetched again
  * the rows it already held, the panel repeated them under one React key, and filtering left
@@ -22,18 +24,26 @@ const entry = (id: number, level: LogEntry['level']): LogEntry => ({
   id, timestampMs: 1_700_000_000_000 + id, level, logger: 'com.gaskony.camera.gateway.device.CameraDevice',
   source: 'CameraDevice', message: `${level} line ${id}`,
 })
-// The gateway's log: ids 1..6, and the route as GatewayLogHandler answers it (event_id > after, newest first).
-const gatewayLog = [entry(1, 'INFO'), entry(2, 'WARN'), entry(3, 'INFO'), entry(4, 'ERROR'), entry(5, 'INFO'), entry(6, 'WARN')]
+// The gateway's log: ids 1..6, and the route as GatewayLogHandler answers it.
+const firstLog = [entry(1, 'INFO'), entry(2, 'WARN'), entry(3, 'INFO'), entry(4, 'ERROR'), entry(5, 'INFO'), entry(6, 'WARN')]
+let gatewayLog: LogEntry[] = []
 const answer = (url: string) => {
-  const after = Number(new URL(url, 'http://gw').searchParams.get('after') || 0)
-  const entries = gatewayLog.filter((e) => e.id > after).reverse()
-  return { ok: true, status: 200, json: async () => ({ success: true, entries }) } as unknown as Response
+  const q = new URL(url, 'http://gw').searchParams
+  const after = Number(q.get('after') || 0)
+  const lines = Number(q.get('lines') || 100)
+  const entries = after > 0
+    ? gatewayLog.filter((e) => e.id > after).slice(0, lines)
+    : gatewayLog.slice(-lines).reverse()
+  return { ok: true, status: 200, json: async () => ({ success: true, entries, hasMore: entries.length >= lines }) } as unknown as Response
 }
+const logCalls = () => vi.mocked(apiFetch).mock.calls.map(([u]) => String(u)).filter((u) => u.includes('/logs/gateway'))
+const msgs = () => rows().map((r) => r.querySelector('.diag-logs-entry__msg')!.textContent)
 const rows = () => Array.from(document.querySelectorAll('.diag-logs-entry'))
 const levels = () => Array.from(document.querySelectorAll('.diag-logs-entry__level')).map((n) => n.textContent)
 
 describe('DiagnosticsView log panel', () => {
   beforeEach(() => {
+    gatewayLog = [...firstLog]
     vi.mocked(apiFetch).mockReset()
     vi.mocked(apiFetch).mockImplementation(async (url: string) => answer(url))
   })
@@ -49,7 +59,7 @@ describe('DiagnosticsView log panel', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(rows()).toHaveLength(6)
     // Oldest first, as the panel scrolls to the newest at the bottom.
-    expect(rows().map((r) => r.querySelector('.diag-logs-entry__msg')!.textContent)).toEqual(gatewayLog.map((e) => e.message))
+    expect(rows().map((r) => r.querySelector('.diag-logs-entry__msg')!.textContent)).toEqual(firstLog.map((e) => e.message))
 
     fireEvent.click(screen.getByRole('button', { name: 'WARN' }))
     await waitFor(() => expect(levels()).toEqual(['WARN', 'WARN']))
@@ -57,5 +67,18 @@ describe('DiagnosticsView log panel', () => {
     await waitFor(() => expect(levels()).toEqual(['INFO', 'INFO', 'INFO']))
     fireEvent.click(screen.getByRole('button', { name: 'ALL' }))
     await waitFor(() => expect(rows()).toHaveLength(6))
+  })
+
+  it('a burst of more than one page between polls is shown whole, oldest to newest, with no gap', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    // 450 lines arrive before the next poll: more than the 200 the panel asks for at a time.
+    for (let id = 7; id <= 456; id++) gatewayLog.push(entry(id, 'INFO'))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(rows()).toHaveLength(456))
+    expect(msgs()).toEqual(gatewayLog.map((e) => e.message))
+    expect(logCalls().slice(1)).toEqual([
+      expect.stringContaining('after=6'), expect.stringContaining('after=206'), expect.stringContaining('after=406'),
+    ])
   })
 })

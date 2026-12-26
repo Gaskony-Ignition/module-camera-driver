@@ -300,8 +300,11 @@ GET /data/camera-driver/auth-status
 ### GET /logs/gateway
 
 Recent log lines of this module's own loggers (`com.gaskony.camera.*`) and nothing else; the
-`moduleOnly` parameter is ignored. Parameters: `lines` (how many), `after` (event id, for
-polling), `level` (ERROR, WARN, INFO, DEBUG).
+`moduleOnly` parameter is ignored. Parameters: `lines` (how many, 1-500, default 100), `after`
+(event id, for polling), `level` (ERROR, WARN, INFO, DEBUG). Without `after` the answer holds the
+newest `lines` entries, newest first; with `after`, the oldest `lines` entries above that id,
+oldest first, so a poller that asks again after the last id it got while `hasMore` is true
+misses none.
 
 **Auth:** Write (Administrator by default). The gateway asks a caller using the session cookie
 for its CSRF token (`X-CSRF-Token`) on this route, GET included.

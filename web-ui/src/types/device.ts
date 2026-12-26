@@ -115,7 +115,10 @@ export interface LogEntry {
 /** Response from GET /data/camera-driver/logs/gateway. */
 export interface LogsResponse {
   success: boolean
+  /** Without `after`: the newest entries, newest first. With `after`: the oldest above it, oldest first. */
   entries: LogEntry[]
+  /** As many entries as `lines` came back: ask again (after the last id) for the rest. */
+  hasMore?: boolean
 }
 
 /** Per-camera resource metrics from GET /data/camera-driver/metrics. */

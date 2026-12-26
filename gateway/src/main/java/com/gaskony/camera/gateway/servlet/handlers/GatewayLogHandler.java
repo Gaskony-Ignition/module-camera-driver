@@ -105,7 +105,9 @@ public class GatewayLogHandler extends BaseHandler {
             params.add(CAMERA_DRIVER_LOGGER_PREFIX + "%");
         }
 
-        sql.append("ORDER BY event_id DESC LIMIT ?");
+        // Without a cursor: the newest lines. With one: the oldest lines above it, oldest first, so
+        // a poller that asks again after the last id it got (while hasMore) misses none of a burst.
+        sql.append(afterEventId > 0 ? "ORDER BY event_id ASC LIMIT ?" : "ORDER BY event_id DESC LIMIT ?");
         params.add(maxLines);
 
         try (Connection conn = DriverManager.getConnection(url);
