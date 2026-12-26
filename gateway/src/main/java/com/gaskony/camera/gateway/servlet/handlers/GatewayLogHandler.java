@@ -65,6 +65,9 @@ public class GatewayLogHandler extends BaseHandler {
             result.put("success", true);
             result.put("entries", entries);
             result.put("hasMore", entries.length() >= maxLines);
+            // The largest id in the log, any logger. Below a poller's cursor means the log was
+            // started again (system_logs.idb recreated: ids begin at 1), and the cursor must go.
+            result.put("newestId", readNewestEventId(logDb));
 
             response.setContentType("application/json");
             response.getWriter().write(result.toString());
@@ -160,6 +163,17 @@ public class GatewayLogHandler extends BaseHandler {
         }
 
         return entries;
+    }
+
+    private long readNewestEventId(File logDb) {
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + logDb.getAbsolutePath());
+             PreparedStatement stmt = conn.prepareStatement("SELECT MAX(event_id) FROM logging_event");
+             ResultSet rs = stmt.executeQuery()) {
+            return rs.next() ? rs.getLong(1) : 0;
+        } catch (SQLException e) {
+            logger.error("Error reading from system_logs.idb: {}", e.getMessage());
+            return 0;
+        }
     }
 
     private File findSystemLogsDb() {

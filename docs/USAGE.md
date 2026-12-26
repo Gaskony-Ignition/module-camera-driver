@@ -304,7 +304,9 @@ Recent log lines of this module's own loggers (`com.gaskony.camera.*`) and nothi
 (event id, for polling), `level` (ERROR, WARN, INFO, DEBUG). Without `after` the answer holds the
 newest `lines` entries, newest first; with `after`, the oldest `lines` entries above that id,
 oldest first, so a poller that asks again after the last id it got while `hasMore` is true
-misses none.
+misses none. `newestId` is the largest id in the gateway's log (any logger): when it is below
+a poller's `after`, the log has started again (ids begin at 1 when `system_logs.idb` is
+recreated) and the poller should drop its cursor.
 
 **Auth:** Write (Administrator by default). The gateway asks a caller using the session cookie
 for its CSRF token (`X-CSRF-Token`) on this route, GET included.

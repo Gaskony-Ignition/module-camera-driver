@@ -34,7 +34,7 @@ const answer = (url: string) => {
   const entries = after > 0
     ? gatewayLog.filter((e) => e.id > after).slice(0, lines)
     : gatewayLog.slice(-lines).reverse()
-  return { ok: true, status: 200, json: async () => ({ success: true, entries, hasMore: entries.length >= lines }) } as unknown as Response
+  return { ok: true, status: 200, json: async () => ({ success: true, entries, hasMore: entries.length >= lines, newestId: gatewayLog.length ? gatewayLog[gatewayLog.length - 1].id : 0 }) } as unknown as Response
 }
 const logCalls = () => vi.mocked(apiFetch).mock.calls.map(([u]) => String(u)).filter((u) => u.includes('/logs/gateway'))
 const msgs = () => rows().map((r) => r.querySelector('.diag-logs-entry__msg')!.textContent)
@@ -80,5 +80,19 @@ describe('DiagnosticsView log panel', () => {
     expect(logCalls().slice(1)).toEqual([
       expect.stringContaining('after=6'), expect.stringContaining('after=206'), expect.stringContaining('after=406'),
     ])
+  })
+
+  it('after the gateway\'s log starts again (ids from 1), the panel shows the new log, once', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    // The container is recreated: system_logs.idb is new and its ids begin at 1 again.
+    gatewayLog = [entry(1, 'INFO'), entry(2, 'ERROR'), entry(3, 'INFO')].map((e) => ({ ...e, message: `new ${e.message}` }))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()).toEqual(['new INFO line 1', 'new ERROR line 2', 'new INFO line 3']))
+    // And it polls on from the new log's top, repeating nothing.
+    gatewayLog.push({ ...entry(4, 'WARN'), message: 'new WARN line 4' })
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()).toEqual(['new INFO line 1', 'new ERROR line 2', 'new INFO line 3', 'new WARN line 4']))
+    expect(logCalls().at(-1)).toContain('after=3')
   })
 })

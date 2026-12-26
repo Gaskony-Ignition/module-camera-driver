@@ -90,6 +90,14 @@ function DiagnosticsView() {
         setLogNote('')
         const data: LogsResponse = await res.json()
         if (!data.success) return
+        if (after > 0 && typeof data.newestId === 'number' && data.newestId < after) {
+          // The gateway's log started again (system_logs.idb recreated, ids from 1): the held
+          // entries belong to a log that is gone and the cursor would hide every new one.
+          lastEventIdRef.current = 0
+          allLogsRef.current = []
+          setModuleLogs([])
+          continue
+        }
         const newEntries: LogEntry[] = data.entries || []
 
         if (newEntries.length > 0) {

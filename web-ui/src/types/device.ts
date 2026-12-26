@@ -119,6 +119,8 @@ export interface LogsResponse {
   entries: LogEntry[]
   /** As many entries as `lines` came back: ask again (after the last id) for the rest. */
   hasMore?: boolean
+  /** The largest id in the gateway's log (any logger); below the cursor once the log starts again. */
+  newestId?: number
 }
 
 /** Per-camera resource metrics from GET /data/camera-driver/metrics. */

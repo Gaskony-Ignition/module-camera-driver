@@ -130,4 +130,15 @@ class GatewayLogHandlerTest {
         }
         assertThat(got).isEqualTo(moduleIds(10, 600));
     }
+
+    @Test
+    void newestId_isTheLargestIdInTheLog_withOrWithoutAfter() throws Exception {
+        // 600 is another module's line: the panel compares its cursor with the log's own top.
+        assertThat(get("200", null).getLong("newestId")).isEqualTo(600);
+        assertThat(get("200", "100").getLong("newestId")).isEqualTo(600);
+        // A cursor from a log that has since started again: nothing above it, and newestId below it.
+        JSONObject stale = get("200", "5000");
+        assertThat(ids(stale)).isEmpty();
+        assertThat(stale.getLong("newestId")).isLessThan(5000);
+    }
 }
