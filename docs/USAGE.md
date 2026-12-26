@@ -309,7 +309,8 @@ a poller's `after`, the log has started again (ids begin at 1 when `system_logs.
 recreated) and the poller should drop its cursor. `logCreated` is when the gateway created its
 log (the `logging_sys_info` row of `system_logs.idb`); pruning leaves it as it is, so another value
 means a new log even once that log has grown past the poller's `after`, and the poller should drop
-its cursor then too.
+its cursor then too. When the log cannot be read (the file busy while the gateway writes, an I/O
+error) the answer is 503 with `success: false` and no `newestId`: no answer, not an empty log.
 
 **Auth:** Write (Administrator by default). The gateway asks a caller using the session cookie
 for its CSRF token (`X-CSRF-Token`) on this route, GET included.

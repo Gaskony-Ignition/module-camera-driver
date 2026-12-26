@@ -143,14 +143,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the ERROR / WARN / INFO / DEBUG filters left other levels' lines on screen. The panel now
   reads oldest to newest (the newest at the bottom, where auto-scroll goes); the first load
   used to read newest first.
-- Diagnostics log: a burst of more than 200 lines between two refreshes is shown whole. With
-  `after`, `GET /logs/gateway` now answers the oldest lines above that id, oldest first, and the
-  panel asks again while `hasMore` (up to 500 a refresh); it used to get the newest 200 and skip
-  the lines in between. Without `after` the route still answers the newest lines, newest first.
+- Diagnostics log: a burst of more than 200 lines between two refreshes is shown whole, up to
+  the 500 lines the panel holds. With `after`, `GET /logs/gateway` now answers the oldest lines
+  above that id, oldest first; when it says `hasMore` the panel also asks for the newest 300
+  lines, which meet the first page for a backlog of up to 500. It used to get the newest 200 and
+  skip the lines in between. Without `after` the route still answers the newest lines, newest
+  first.
+- Diagnostics log: a backlog bigger than the panel holds (more than 500 lines between two
+  refreshes, such as a reconnect storm across many cameras) shows the newest lines at once,
+  after a "Lines skipped" marker where the lines in between were left out. The panel no longer
+  walks the backlog oldest-first 500 lines a refresh, which left its newest row minutes old, or
+  never caught up above 50 lines a second. A one-line request after the first page tells a gap
+  from two pages that just meet. At most three requests a refresh (four when the log starts
+  again).
 - Diagnostics log: after the gateway's log starts again (its container recreated, so
   `system_logs.idb` is new and its ids begin at 1), the panel shows the new log. It kept asking
   for lines after its old cursor and showed nothing new until the view was opened again. The
-  route's answer now carries `newestId`.
+  route's answer now carries `newestId`. If the route cannot read `newestId` (the file busy
+  while the gateway writes, an I/O error) it answers 503 with `success: false`; it used to answer
+  `newestId: 0` as a success, and the panel took that for a new log and emptied itself.
 - Diagnostics log: a new gateway log that has already grown past the panel's cursor before the
   next refresh is also picked up; the panel used to carry on from its old cursor and miss the
   new log's first lines. The route's answer now carries `logCreated` (when the gateway created
@@ -158,6 +169,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes.
 - Diagnostics: Refresh while the log is paused fetches the log once and leaves it paused. It
   refreshed the cards only.
+- Diagnostics log: after a gateway restart or a new sign-in the first request carries the ended
+  session's CSRF token and is refused (403). The panel now drops the token and asks once more
+  with a fresh one, and reads the log; only a second 403 shows "Only a gateway administrator
+  (Write permission) can read the module log." It used to show that note to an administrator
+  until the next refresh (10 s, or the next Refresh while paused).
 - Connection Browser Live View: a 2x2 grid now fits whole at 1366 x 640 with no page scroll.
   The app used to grow to its content's height inside the gateway page, so the gateway page
   scrolled (and the status bar went with it) instead of the module's own content area; it is

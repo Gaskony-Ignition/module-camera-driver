@@ -6,7 +6,10 @@
 // Case 1: the panel's next poll comes while the new log is still below its cursor (newestId).
 // Case 2: the new log has grown past the cursor before the poll: only logCreated (the
 // logging_sys_info row the gateway writes with each new log file) can tell it is another log.
-// Either way the panel must show the new log's entries and nothing of the old one.
+// Either way the panel must show the new log's entries and nothing of the old one, and the first
+// Refresh after the restart (a 403 for the ended session's CSRF token) asks again with a fresh token.
+// Before them, with no restart: more lines between two refreshes than the panel holds. It shows the
+// newest at once after a gap marker, not the backlog oldest-first.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -17,8 +20,10 @@ const { HOME } = require('./rig');
 
 const D = '/data/camera-driver';
 const LOG = `${HOME}/logs/system_logs.idb`;
-// The panel's first page without a cursor (DiagnosticsView.tsx LOG_PAGE).
+// The panel's first page without a cursor, and with one (DiagnosticsView.tsx LOG_PAGE), and the
+// most it holds (MAX_LOG_ENTRIES).
 const LOG_PAGE = 200;
+const MAX_LOG_ENTRIES = 500;
 let admin;
 let page;
 
@@ -42,10 +47,19 @@ function readLog() {
 }
 
 // One WARN line of this module's per request ("Invalid FPS parameter"), for a log that must grow.
+// The route's rate limit is 600 requests a minute from one address, so a caller writing more than
+// a few hundred paces itself (writeManyLogLines).
 async function writeLogLines(n) {
   for (let i = 0; i < n; i++) {
     const r = await t.api(admin.ctx, 'GET', `${D}/stream?device=NoSuchCam&fps=notanumber${i}`);
     assert.strictEqual(r.status, 404, `the stream request for a camera that does not exist: ${r.status}`);
+  }
+}
+
+async function writeManyLogLines(n) {
+  for (let left = n; left > 0; left -= 200) {
+    await writeLogLines(Math.min(200, left));
+    if (left > 200) await t.sleep(61000);
   }
 }
 
@@ -77,11 +91,15 @@ function cursorAfter(answers) {
 }
 
 // The first Refresh after the restart sends the CSRF token of the session that ended: the gateway
-// refuses it (403) and the panel drops the token. The second gets a new one and reads the log.
+// refuses it (403). The panel drops the token and, in the same Refresh, asks once more with a fresh
+// one, which reads the log: no permission note, and no second Refresh needed.
 async function refreshAfterRestart() {
-  const stale = await refresh();
-  assert.deepStrictEqual(stale.map((a) => a.status), [403], 'the first request after the restart, with the old session\'s token');
-  return refresh();
+  const answers = await refresh();
+  const statuses = answers.map((a) => a.status);
+  assert.strictEqual(statuses[0], 403, `the first request after the restart, with the old session's token: ${statuses.join(',')}`);
+  assert.ok(statuses.length > 1 && statuses.slice(1).every((s) => s === 200), `the same Refresh asks again with a fresh token and is answered: ${statuses.join(',')}`);
+  assert.strictEqual(await page.locator('.diag-logs-note').count(), 0, 'no Write-permission note for the administrator');
+  return answers;
 }
 
 // Deletes the log, restarts the gateway, waits for the module, and signs in again in the panel's
@@ -129,6 +147,43 @@ test.before(async () => {
 });
 
 test.after(async () => { await t.closeBrowser(); });
+
+test('Diagnostics log: more lines between refreshes than the panel holds: the newest at once, after a gap marker', async () => {
+  await openPausedPanel();
+  const cursor = cursorAfter(await refresh());
+  // More of this module's lines above the cursor than the panel holds.
+  await writeManyLogLines(MAX_LOG_ENTRIES + 20);
+  // The gateway writes its log a moment after the line is logged: wait for the rows on disk.
+  let above = [];
+  await t.until(async () => (above = readLog().rows.filter((r) => r.id > cursor)).length > MAX_LOG_ENTRIES,
+    30000, `more than ${MAX_LOG_ENTRIES} lines above the cursor ${cursor} in system_logs.idb`);
+
+  const answers = await refresh();
+  assert.deepStrictEqual(answers.map((a) => a.status), [200, 200, 200], `one Refresh: the page above the cursor, the newest lines, the probe: ${answers.map((a) => `${a.status} ${a.url}`).join(' | ')}`);
+  const [first, tail] = answers;
+  assert.match(first.url, new RegExp(`[?&]after=${cursor}(&|$)`), 'the first request asks after the cursor');
+  assert.ok(!/[?&]after=/.test(tail.url), `the second asks for the newest lines: ${tail.url}`);
+  const top = Math.max(...tail.j.entries.map((e) => e.id));
+
+  // In the panel: the first page above the cursor, the marker, then the newest lines up to the top
+  // the second answer had; read in one go from the panel's own rows.
+  const split = await logPanel().evaluate((body) => {
+    const before = []; const after = []; let gaps = 0; let gapText = '';
+    for (const el of body.children) {
+      if (el.getAttribute('role') === 'separator') { gaps++; gapText = el.textContent; continue; }
+      const m = el.querySelector('.diag-logs-entry__msg');
+      if (m) (gaps ? after : before).push(m.textContent);
+    }
+    return { before, after, gaps, gapText };
+  });
+  assert.strictEqual(split.gaps, 1, 'one gap marker in the panel');
+  assert.match(split.gapText, /Lines skipped/, 'the marker says lines were skipped');
+  const rows = readLog().rows;
+  const tailLines = MAX_LOG_ENTRIES - LOG_PAGE;
+  assert.deepStrictEqual(split.before.map(norm), above.slice(0, LOG_PAGE).map((r) => norm(r.message)), 'before the marker: the oldest lines above the cursor');
+  assert.deepStrictEqual(split.after.map(norm), rows.filter((r) => r.id <= top).slice(-tailLines).map((r) => norm(r.message)), 'after the marker: the newest lines, up to the newest the gateway had');
+  assert.ok(rows.filter((r) => r.id > above[LOG_PAGE - 1].id && r.id < Math.min(...tail.j.entries.map((e) => e.id))).length > 0, 'lines were skipped where the marker is');
+});
 
 test('Diagnostics log: the gateway restarted with a new log, the panel\'s next poll below its cursor: it shows the new log', async () => {
   // An old log well above where the new one will be at the panel's next poll.
