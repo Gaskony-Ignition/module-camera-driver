@@ -204,6 +204,45 @@ describe('DiagnosticsView log panel', () => {
     expect(gap()).toBeNull()
   })
 
+  it('the log starts again between the first page and the newest lines: none of the new log is mixed in, and the next refresh shows it', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    for (let id = 7; id <= 2000; id++) gatewayLog.push(entry(id, 'INFO'))
+    const newLog = Array.from({ length: 400 }, (_, i) => ({ ...entry(i + 1, 'WARN'), message: `new line ${i + 1}` }))
+    // Just before the gateway answers the request for the newest lines.
+    onRequest = { match: (u) => !u.includes('after='), change: () => { gatewayLog = newLog; logCreated = '2026-12-26 03:45:55' } }
+    const before = logCalls().length
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(logCalls()).toHaveLength(before + 2))
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+    // Only the old log's first page above the cursor; no probe.
+    expect(logCalls()).toHaveLength(before + 2)
+    expect(msgs()).toEqual(firstLog.concat(Array.from({ length: 200 }, (_, i) => entry(i + 7, 'INFO'))).map((e) => e.message))
+    expect(gap()).toBeNull()
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()).toEqual(newLog.slice(-200).map((e) => e.message)))
+    expect(gap()).toBeNull()
+  })
+
+  it('the log starts again between the newest lines and the probe: no marker from the new log, and the next refresh shows it', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    for (let id = 7; id <= 2000; id++) gatewayLog.push(entry(id, 'INFO'))
+    const newLog = Array.from({ length: 300 }, (_, i) => ({ ...entry(i + 1, 'WARN'), message: `new line ${i + 1}` }))
+    // Just before the gateway answers the one-line probe after the first page.
+    onRequest = { match: (u) => /lines=1&.*after=206$/.test(u), change: () => { gatewayLog = newLog; logCreated = '2026-12-26 03:45:55' } }
+    const before = logCalls().length
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(logCalls()).toHaveLength(before + 3))
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+    // The old log's first page only: the newest lines are not held on an answer from another log.
+    expect(msgs()).toEqual(firstLog.concat(Array.from({ length: 200 }, (_, i) => entry(i + 7, 'INFO'))).map((e) => e.message))
+    expect(gap()).toBeNull()
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()).toEqual(newLog.slice(-200).map((e) => e.message)))
+    expect(gap()).toBeNull()
+  })
+
   it('a Refresh while a refresh is in flight waits for it: one request per cursor, and the gap marker where the lines were skipped', async () => {
     render(<DiagnosticsView />)
     await waitFor(() => expect(rows()).toHaveLength(6))
