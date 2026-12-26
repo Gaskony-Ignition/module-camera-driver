@@ -26,6 +26,8 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -75,9 +77,12 @@ class GatewayLogHandlerTest {
     }
 
     private JSONObject get(String lines, String after) throws Exception {
+        return get(lines, after, mock(HttpServletResponse.class));
+    }
+
+    private JSONObject get(String lines, String after, HttpServletResponse res) throws Exception {
         RequestContext rc = mock(RequestContext.class);
         HttpServletRequest req = mock(HttpServletRequest.class);
-        HttpServletResponse res = mock(HttpServletResponse.class);
         StringWriter body = new StringWriter();
         when(rc.getRequest()).thenReturn(req);
         when(req.getParameter("lines")).thenReturn(lines);
@@ -176,5 +181,28 @@ class GatewayLogHandlerTest {
         JSONObject a = get("200", "100");
         assertThat(a.has("logCreated")).isFalse();
         assertThat(ids(a)).isEqualTo(moduleIds(100, 400));
+    }
+
+    @Test
+    void whenTheLogCannotBeRead_noSuccessAndNoNewestId() throws Exception {
+        // The gateway holds the file locked while it writes (SQLITE_BUSY past the driver's busy
+        // timeout). A newestId of 0 with success would read as "the log started again" to a panel
+        // whose cursor is above 0, and it would throw away the rows it holds.
+        try (Connection lock = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("system_logs.idb"));
+             Statement s = lock.createStatement()) {
+            s.execute("BEGIN EXCLUSIVE");
+            HttpServletResponse res = mock(HttpServletResponse.class);
+            JSONObject a = get("200", "100", res);
+            assertThat(a.getBoolean("success")).isFalse();
+            assertThat(a.has("newestId")).isFalse();
+            verify(res).setStatus(503);
+            s.execute("ROLLBACK");
+        }
+        // Once the lock is gone the same request is answered again.
+        HttpServletResponse res = mock(HttpServletResponse.class);
+        JSONObject ok = get("200", "100", res);
+        assertThat(ok.getBoolean("success")).isTrue();
+        assertThat(ok.getLong("newestId")).isEqualTo(600);
+        verify(res, never()).setStatus(503);
     }
 }

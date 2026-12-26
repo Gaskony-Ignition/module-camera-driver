@@ -61,13 +61,24 @@ public class GatewayLogHandler extends BaseHandler {
             }
 
             JSONArray entries = readGatewayLogEntries(logDb, maxLines, moduleOnly, afterEventId, levelFilter);
+            // The largest id in the log, any logger. Below a poller's cursor means the log was
+            // started again (system_logs.idb recreated: ids begin at 1), and the cursor must go.
+            // A read that failed (SQLITE_BUSY while the gateway writes, an I/O error) is no answer
+            // at all: a newestId of 0 would tell the panel its log had started again and empty it.
+            long newestId = readNewestEventId(logDb);
+            if (newestId < 0) {
+                result.put("success", false);
+                result.put("error", "system_logs.idb could not be read");
+                response.setContentType("application/json");
+                response.setStatus(503);
+                response.getWriter().write(result.toString());
+                return null;
+            }
 
             result.put("success", true);
             result.put("entries", entries);
             result.put("hasMore", entries.length() >= maxLines);
-            // The largest id in the log, any logger. Below a poller's cursor means the log was
-            // started again (system_logs.idb recreated: ids begin at 1), and the cursor must go.
-            result.put("newestId", readNewestEventId(logDb));
+            result.put("newestId", newestId);
             // When this log was created (logging_sys_info, one row the gateway writes with a new
             // file). It names the log: pruning leaves it alone, a recreated log has another, so a
             // new log is told apart even once it has grown past the poller's cursor.
@@ -172,6 +183,7 @@ public class GatewayLogHandler extends BaseHandler {
         return entries;
     }
 
+    /** MAX(event_id) of the log (0 when it is empty), or -1 when it could not be read. */
     private long readNewestEventId(File logDb) {
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + logDb.getAbsolutePath());
              PreparedStatement stmt = conn.prepareStatement("SELECT MAX(event_id) FROM logging_event");
@@ -179,7 +191,7 @@ public class GatewayLogHandler extends BaseHandler {
             return rs.next() ? rs.getLong(1) : 0;
         } catch (SQLException e) {
             logger.error("Error reading from system_logs.idb: {}", e.getMessage());
-            return 0;
+            return -1;
         }
     }
 
