@@ -350,6 +350,12 @@ test('Diagnostics: the administrator sees this module\'s log; Refresh, pause and
   const pause = page.getByTitle('Pause live logs');
   await pause.click();
   await page.getByTitle('Resume live logs').waitFor();
+  // Refresh while paused still fetches the log once, and the log stays paused.
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes(`${D}/logs/gateway`) && r.status() === 200, { timeout: 5000 }),
+    page.getByRole('button', { name: 'Refresh' }).click(),
+  ]);
+  assert.ok(await page.getByTitle('Resume live logs').isVisible(), 'Refresh resumed the paused log');
   await page.getByTitle('Resume live logs').click();
   await page.getByTitle(/Auto-scroll enabled/).click();
   await page.getByTitle(/Auto-scroll disabled/).waitFor();
@@ -364,12 +370,17 @@ test('Diagnostics: the level filter shows only that level', async () => {
   try {
     await t.until(async () => /^Error/.test((await t.api(admin.ctx, 'GET', `${D}/device/${dead}/status`)).json?.status || ''), 60000, `${dead} in Error`);
     // Every entry the log route hands this page, by id.
-    const ids = new Set();
+    const sent = new Map();
     const polls = [];
     const onLog = (r) => {
       if (!r.url().includes(`${D}/logs/gateway`)) return;
-      polls.push(r.json().then((j) => { for (const e of j.entries || []) ids.add(e.id); }, () => {}));
+      polls.push(r.json().then((j) => { for (const e of j.entries || []) sent.set(e.id, e.message); }, () => {}));
     };
+    // The panel holds the newest MAX_LOG_ENTRIES (DiagnosticsView.tsx) entries, each once, oldest
+    // first: what it should show is that many of the sent entries, by id.
+    const MAX_LOG_ENTRIES = 500;
+    const norm = (m) => String(m).replace(/\s+/g, ' ').trim();
+    const expected = () => [...sent.keys()].sort((a, b) => a - b).slice(-MAX_LOG_ENTRIES).map((id) => norm(sent.get(id)));
     page.on('response', onLog);
     try {
       await openBrowser();
@@ -381,7 +392,8 @@ test('Diagnostics: the level filter shows only that level', async () => {
       // Filter only after a later poll (every 10 s) has come in: the panel once asked again for
       // the entries it held, showed them twice, and filtering left the repeats on screen.
       await page.waitForResponse((r) => r.url().includes(`${D}/logs/gateway`) && /[?&]after=\d/.test(r.url()), { timeout: 30000 });
-      await t.until(async () => { await Promise.all(polls); return (await levels()).length === ids.size; }, 5000, `each of the ${ids.size} entries the route sent shown once`);
+      const shown = async () => (await log.locator('.diag-logs-entry__msg').allInnerTexts()).map(norm);
+      await t.until(async () => { await Promise.all(polls); return JSON.stringify(await shown()) === JSON.stringify(expected()); }, 5000, `each of the newest ${Math.min(sent.size, MAX_LOG_ENTRIES)} of the ${sent.size} entries the route sent shown once, in id order`);
       await check(log, levels, pill);
     } finally {
       page.off('response', onLog);

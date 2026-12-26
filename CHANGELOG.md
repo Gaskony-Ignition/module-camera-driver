@@ -140,7 +140,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Diagnostics log: each line is shown once, and the level filter shows only that level. Each
   10 s refresh fetched again the lines already shown, so the panel listed them several times and
-  the ERROR / WARN / INFO / DEBUG filters left other levels' lines on screen.
+  the ERROR / WARN / INFO / DEBUG filters left other levels' lines on screen. The panel now
+  reads oldest to newest (the newest at the bottom, where auto-scroll goes); the first load
+  used to read newest first.
+- Diagnostics log: a burst of more than 200 lines between two refreshes is shown whole. With
+  `after`, `GET /logs/gateway` now answers the oldest lines above that id, oldest first, and the
+  panel asks again while `hasMore` (up to 500 a refresh); it used to get the newest 200 and skip
+  the lines in between. Without `after` the route still answers the newest lines, newest first.
+- Diagnostics log: after the gateway's log starts again (its container recreated, so
+  `system_logs.idb` is new and its ids begin at 1), the panel shows the new log. It kept asking
+  for lines after its old cursor and showed nothing new until the view was opened again. The
+  route's answer now carries `newestId`.
+- Diagnostics: Refresh while the log is paused fetches the log once and leaves it paused. It
+  refreshed the cards only.
 - Connection Browser Live View: a 2x2 grid now fits whole at 1366 x 640 with no page scroll.
   The app used to grow to its content's height inside the gateway page, so the gateway page
   scrolled (and the status bar went with it) instead of the module's own content area; it is
