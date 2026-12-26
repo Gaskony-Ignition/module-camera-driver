@@ -20,6 +20,7 @@ const os = require('node:os');
 const { withRig, IMAGE, is2027, modlName } = require('./rig');
 
 const SAVED = path.join(os.tmpdir(), 'camdrv-rig.json');
+const RESTARTS = 'log-restart.test.js';
 
 (async () => {
   const args = process.argv.slice(2);
@@ -33,7 +34,9 @@ const SAVED = path.join(os.tmpdir(), 'camdrv-rig.json');
     process.env.CAMDRV_MODL = path.resolve(dir, name);
   }
   const files = fs.readdirSync(__dirname).filter((f) => f.endsWith('.test.js'))
-    .filter((f) => !want.length || want.includes(f.replace(/\.test\.js$/, ''))).sort();
+    .filter((f) => !want.length || want.includes(f.replace(/\.test\.js$/, '')))
+    // log-restart restarts the gateway: it runs after the others, which share the rig.
+    .sort((a, b) => (a === RESTARTS) - (b === RESTARTS) || a.localeCompare(b));
   if (!files.length) throw new Error(`no test files match ${want.join(' ')}`);
   let failed = false;
   const run = async (env) => {

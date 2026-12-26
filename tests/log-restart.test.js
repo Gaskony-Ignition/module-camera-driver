@@ -1,0 +1,156 @@
+// The Diagnostics log panel when the gateway's log starts again: system_logs.idb is deleted and the
+// gateway restarted while the panel stays open in the browser, as when a container is recreated.
+// The new log's ids begin at 1. Runs in the rig (tests/run.js), after every other file (it
+// restarts the gateway twice).
+//
+// Case 1: the panel's next poll comes while the new log is still below its cursor (newestId).
+// Case 2: the new log has grown past the cursor before the poll: only logCreated (the
+// logging_sys_info row the gateway writes with each new log file) can tell it is another log.
+// Either way the panel must show the new log's entries and nothing of the old one.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const t = require('./lib');
+const { HOME } = require('./rig');
+
+const D = '/data/camera-driver';
+const LOG = `${HOME}/logs/system_logs.idb`;
+// The panel's first page without a cursor (DiagnosticsView.tsx LOG_PAGE).
+const LOG_PAGE = 200;
+let admin;
+let page;
+
+// The gateway's log as it is on disk now: its logging_sys_info row, its newest id, and this
+// module's rows (the only ones the route hands out), oldest first.
+function readLog() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'camdrv-log-'));
+  try {
+    t.docker('cp', `${t.ENV.container}:${LOG}`, path.join(dir, 'log.idb'));
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(path.join(dir, 'log.idb'), { readOnly: true });
+    try {
+      return {
+        created: db.prepare('SELECT created FROM logging_sys_info ORDER BY rowid LIMIT 1').get()?.created,
+        newest: Number(db.prepare('SELECT MAX(event_id) AS m FROM logging_event').get().m || 0),
+        rows: db.prepare("SELECT event_id AS id, formatted_message AS message FROM logging_event WHERE logger_name LIKE 'com.gaskony.camera%' ORDER BY event_id")
+          .all().map((r) => ({ id: Number(r.id), message: r.message })),
+      };
+    } finally { db.close(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// One WARN line of this module's per request ("Invalid FPS parameter"), for a log that must grow.
+async function writeLogLines(n) {
+  for (let i = 0; i < n; i++) {
+    const r = await t.api(admin.ctx, 'GET', `${D}/stream?device=NoSuchCam&fps=notanumber${i}`);
+    assert.strictEqual(r.status, 404, `the stream request for a camera that does not exist: ${r.status}`);
+  }
+}
+
+const norm = (m) => String(m).replace(/\s+/g, ' ').trim();
+const logPanel = () => page.getByRole('log', { name: 'Gateway log entries' });
+const shown = async () => (await logPanel().locator('.diag-logs-entry__msg').allInnerTexts()).map(norm);
+const isLog = (r) => r.url().includes(`${D}/logs/gateway`);
+
+// The header's Refresh, while the log is paused: one fetch of the log (two when it starts again:
+// the reset, then the newest page). Returns every log answer it got.
+async function refresh() {
+  const answers = [];
+  const onLog = (r) => { if (isLog(r)) answers.push(r.json().then((j) => ({ url: r.url(), status: r.status(), j }), () => ({ url: r.url(), status: r.status(), j: null }))); };
+  page.on('response', onLog);
+  try {
+    await Promise.all([page.waitForResponse(isLog, { timeout: 15000 }), page.getByRole('button', { name: 'Refresh' }).click()]);
+    // A reset asks again at once, without a cursor; give it the time one request takes.
+    await t.sleep(2000);
+  } finally { page.off('response', onLog); }
+  return Promise.all(answers);
+}
+
+// The panel's cursor once these answers are in: the newest id it was sent, or the cursor it asked
+// after if nothing newer came.
+function cursorAfter(answers) {
+  const ok = answers.filter((a) => a.status === 200 && a.j && a.j.success);
+  assert.ok(ok.length, `a log answer: ${answers.map((a) => a.status).join(',')}`);
+  return Math.max(...ok.flatMap((a) => [Number(new URL(a.url).searchParams.get('after') || 0), ...(a.j.entries || []).map((e) => e.id)]));
+}
+
+// The first Refresh after the restart sends the CSRF token of the session that ended: the gateway
+// refuses it (403) and the panel drops the token. The second gets a new one and reads the log.
+async function refreshAfterRestart() {
+  const stale = await refresh();
+  assert.deepStrictEqual(stale.map((a) => a.status), [403], 'the first request after the restart, with the old session\'s token');
+  return refresh();
+}
+
+// Deletes the log, restarts the gateway, waits for the module, and signs in again in the panel's
+// browser context (the restart ends every session), leaving the panel's page as it was.
+async function restartWithANewLog() {
+  const before = readLog().created;
+  t.inGateway(`rm -f ${LOG}`);
+  t.docker('restart', t.ENV.container);
+  await t.until(async () => {
+    const r = await fetch(`${t.GW}/StatusPing`).then((x) => x.json(), () => ({}));
+    if (r.state !== 'RUNNING') return false;
+    const h = await fetch(`${t.GW}${D}/health`).catch(() => null);
+    return h && h.status !== 404;
+  }, 300000, 'the gateway and the module up again after the restart');
+  const signIn = await t.login('admin', t.ENV.adminPassword, admin.ctx);
+  await signIn.page.close();
+  const after = readLog();
+  assert.ok(after.created && after.created !== before, `a new log after the restart (logging_sys_info.created ${before} -> ${after.created})`);
+  return after;
+}
+
+// The panel shows exactly the new log's newest entries, oldest first, up to the newest id it was
+// given (later lines may have come in since), and nothing of the old log.
+function assertShowsTheNewLog(got, answers) {
+  const ok = answers.filter((a) => a.status === 200 && a.j && a.j.success);
+  const top = Math.max(0, ...ok.flatMap((a) => (a.j.entries || []).map((e) => e.id)));
+  const expected = readLog().rows.filter((r) => r.id <= top).slice(-LOG_PAGE).map((r) => norm(r.message));
+  assert.ok(expected.length > 0, 'the new log holds lines of this module');
+  assert.deepStrictEqual(got, expected, 'the panel shows the new log\'s entries, oldest first, and none of the old log');
+}
+
+test.before(async () => {
+  admin = await t.login();
+  page = admin.page;
+  await page.goto(t.GW + `${D}/connection-browser`, { waitUntil: 'domcontentloaded' });
+  await page.locator('nav').getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  await t.until(async () => (await shown()).length > 0, 60000, 'the log panel\'s first lines');
+});
+
+test.after(async () => { await t.closeBrowser(); });
+
+test('Diagnostics log: the gateway restarted with a new log, the panel\'s next poll below its cursor: it shows the new log', async () => {
+  // An old log well above where the new one will be at the panel's next poll.
+  // (150: the route's rate limit is 600 requests a minute from one address.)
+  await writeLogLines(150);
+  await page.getByTitle('Pause live logs').click();
+  await page.getByTitle('Resume live logs').waitFor();
+  const cursor = cursorAfter(await refresh());
+  assert.ok(cursor > 150, `the panel holds the old log up to id ${cursor}`);
+
+  await restartWithANewLog();
+  const answers = await refreshAfterRestart();
+  const first = answers.find((a) => a.status === 200 && new RegExp(`[?&]after=${cursor}(&|$)`).test(a.url));
+  assert.ok(first, `the panel asked after its cursor ${cursor}: ${answers.map((a) => `${a.status} ${a.url}`).join(' | ')}`);
+  assert.ok(first.j.newestId < cursor, `case 1 needs the new log below the cursor at the poll: newestId ${first.j.newestId}, cursor ${cursor}`);
+  assertShowsTheNewLog(await shown(), answers);
+});
+
+test('Diagnostics log: the new log has grown past the panel\'s cursor before its next poll: it still shows the new log', async () => {
+  const cursor = cursorAfter(await refresh());
+  assert.ok(cursor > 0, 'the panel holds a cursor');
+
+  await restartWithANewLog();
+  // Grow the new log past the cursor before the panel asks again.
+  while (readLog().newest <= cursor + 20) await writeLogLines(20);
+  const answers = await refreshAfterRestart();
+  const first = answers.find((a) => a.status === 200 && new RegExp(`[?&]after=${cursor}(&|$)`).test(a.url));
+  assert.ok(first, `the panel asked after its cursor ${cursor}: ${answers.map((a) => `${a.status} ${a.url}`).join(' | ')}`);
+  assert.ok(first.j.newestId > cursor, `case 2 needs the new log past the cursor at the poll: newestId ${first.j.newestId}, cursor ${cursor}`);
+  assertShowsTheNewLog(await shown(), answers);
+  await page.getByTitle('Resume live logs').click();
+});

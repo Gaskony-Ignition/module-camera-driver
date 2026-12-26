@@ -36,10 +36,11 @@ let browser;
 async function getBrowser() { if (!browser) browser = await chromium.launch(); return browser; }
 async function closeBrowser() { if (browser) await browser.close(); browser = null; }
 
-// Logs in to the gateway web UI as the given user and returns { ctx, page }.
-async function login(user = 'admin', pass = ENV.adminPassword) {
+// Logs in to the gateway web UI as the given user and returns { ctx, page }: in a new browser
+// context, or in the one given (a new page of it, so its other pages share the new session).
+async function login(user = 'admin', pass = ENV.adminPassword, inCtx = null) {
   const b = await getBrowser();
-  const ctx = await b.newContext({ viewport: VIEWPORT });
+  const ctx = inCtx || await b.newContext({ viewport: VIEWPORT });
   const page = await ctx.newPage();
   await page.goto(GW + '/app/home', { waitUntil: 'domcontentloaded' });
   await page.getByText('Log In').first().click();
