@@ -41,9 +41,22 @@ class GatewayLogHandlerTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        writeLog("2026-12-26 03:43:04");
+        GatewayContext context = mock(GatewayContext.class);
+        SystemManager systemManager = mock(SystemManager.class);
+        when(context.getSystemManager()).thenReturn(systemManager);
+        when(systemManager.getLogsDir()).thenReturn(dir.toFile());
+        handler = new GatewayLogHandler(context, mock(CameraExtensionPoint.class), mock(Go2RtcManager.class), "4.0.0");
+    }
+
+    /** A new system_logs.idb, as the gateway writes one: its logging_sys_info row says when. */
+    private void writeLog(String created) throws Exception {
         File db = dir.resolve("system_logs.idb").toFile();
+        java.nio.file.Files.deleteIfExists(db.toPath());
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db.getAbsolutePath());
              Statement s = c.createStatement()) {
+            s.execute("CREATE TABLE logging_sys_info (version INTEGER, created TEXT)");
+            s.execute("INSERT INTO logging_sys_info VALUES (1, '" + created + "')");
             s.execute("CREATE TABLE logging_event (event_id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "
                 + "timestmp BIGINT NOT NULL, formatted_message TEXT NOT NULL, logger_name VARCHAR(254) NOT NULL, "
                 + "level_string VARCHAR(254) NOT NULL)");
@@ -59,11 +72,6 @@ class GatewayLogHandlerTest {
                 }
             }
         }
-        GatewayContext context = mock(GatewayContext.class);
-        SystemManager systemManager = mock(SystemManager.class);
-        when(context.getSystemManager()).thenReturn(systemManager);
-        when(systemManager.getLogsDir()).thenReturn(dir.toFile());
-        handler = new GatewayLogHandler(context, mock(CameraExtensionPoint.class), mock(Go2RtcManager.class), "4.0.0");
     }
 
     private JSONObject get(String lines, String after) throws Exception {
@@ -140,5 +148,33 @@ class GatewayLogHandlerTest {
         JSONObject stale = get("200", "5000");
         assertThat(ids(stale)).isEmpty();
         assertThat(stale.getLong("newestId")).isLessThan(5000);
+    }
+
+    @Test
+    void logCreated_namesTheLog_samePastPruning_otherForANewLogThatPassedTheCursor() throws Exception {
+        assertThat(get("200", "100").getString("logCreated")).isEqualTo("2026-12-26 03:43:04");
+        // The gateway's maintenance prunes the oldest rows (entryLimit): the same log, the same name.
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("system_logs.idb"));
+             Statement s = c.createStatement()) {
+            s.execute("DELETE FROM logging_event WHERE event_id <= 300");
+        }
+        assertThat(get("200", "400").getString("logCreated")).isEqualTo("2026-12-26 03:43:04");
+        // Recreated, and grown to 600 again before the poll: newestId (600) is not below a cursor
+        // of 400, so only logCreated can say it is another log.
+        writeLog("2026-12-26 03:45:55");
+        JSONObject a = get("200", "400");
+        assertThat(a.getLong("newestId")).isGreaterThan(400);
+        assertThat(a.getString("logCreated")).isEqualTo("2026-12-26 03:45:55");
+    }
+
+    @Test
+    void withoutLoggingSysInfo_noLogCreated_andTheEntriesStillCome() throws Exception {
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("system_logs.idb"));
+             Statement s = c.createStatement()) {
+            s.execute("DROP TABLE logging_sys_info");
+        }
+        JSONObject a = get("200", "100");
+        assertThat(a.has("logCreated")).isFalse();
+        assertThat(ids(a)).isEqualTo(moduleIds(100, 400));
     }
 }

@@ -68,6 +68,13 @@ public class GatewayLogHandler extends BaseHandler {
             // The largest id in the log, any logger. Below a poller's cursor means the log was
             // started again (system_logs.idb recreated: ids begin at 1), and the cursor must go.
             result.put("newestId", readNewestEventId(logDb));
+            // When this log was created (logging_sys_info, one row the gateway writes with a new
+            // file). It names the log: pruning leaves it alone, a recreated log has another, so a
+            // new log is told apart even once it has grown past the poller's cursor.
+            String created = readLogCreated(logDb);
+            if (created != null) {
+                result.put("logCreated", created);
+            }
 
             response.setContentType("application/json");
             response.getWriter().write(result.toString());
@@ -173,6 +180,18 @@ public class GatewayLogHandler extends BaseHandler {
         } catch (SQLException e) {
             logger.error("Error reading from system_logs.idb: {}", e.getMessage());
             return 0;
+        }
+    }
+
+    private String readLogCreated(File logDb) {
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + logDb.getAbsolutePath());
+             PreparedStatement stmt = conn.prepareStatement("SELECT created FROM logging_sys_info ORDER BY rowid LIMIT 1");
+             ResultSet rs = stmt.executeQuery()) {
+            return rs.next() ? rs.getString(1) : null;
+        } catch (SQLException e) {
+            // A log without the table (not one Ignition wrote): newestId is all there is.
+            logger.debug("No logging_sys_info in system_logs.idb: {}", e.getMessage());
+            return null;
         }
     }
 

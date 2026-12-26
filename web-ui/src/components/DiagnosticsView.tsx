@@ -45,6 +45,8 @@ function DiagnosticsView() {
 
   const allLogsRef = useRef<LogEntry[]>([])
   const lastEventIdRef = useRef<number>(0)
+  // logCreated of the log the held entries came from (GatewayLogHandler): it names the log.
+  const logCreatedRef = useRef<string | undefined>(undefined)
   const logBodyRef = useRef<HTMLDivElement>(null)
 
   // Note: polling timers are managed by useVisibilityAwarePolling below.
@@ -91,9 +93,14 @@ function DiagnosticsView() {
         setLogNote('')
         const data: LogsResponse = await res.json()
         if (!data.success) return
-        if (after > 0 && typeof data.newestId === 'number' && data.newestId < after) {
+        const created = typeof data.logCreated === 'string' ? data.logCreated : undefined
+        const newLog = (typeof data.newestId === 'number' && data.newestId < after)
+          || (created !== undefined && logCreatedRef.current !== undefined && created !== logCreatedRef.current)
+        if (created !== undefined) logCreatedRef.current = created
+        if (after > 0 && newLog) {
           // The gateway's log started again (system_logs.idb recreated, ids from 1): the held
-          // entries belong to a log that is gone and the cursor would hide every new one.
+          // entries belong to a log that is gone and the cursor would hide the new log's first
+          // entries, or all of them. logCreated tells even once the new log has passed the cursor.
           lastEventIdRef.current = 0
           allLogsRef.current = []
           setModuleLogs([])

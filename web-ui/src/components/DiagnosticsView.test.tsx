@@ -27,6 +27,7 @@ const entry = (id: number, level: LogEntry['level']): LogEntry => ({
 // The gateway's log: ids 1..6, and the route as GatewayLogHandler answers it.
 const firstLog = [entry(1, 'INFO'), entry(2, 'WARN'), entry(3, 'INFO'), entry(4, 'ERROR'), entry(5, 'INFO'), entry(6, 'WARN')]
 let gatewayLog: LogEntry[] = []
+let logCreated = '2026-12-26 03:43:04'
 const answer = (url: string) => {
   const q = new URL(url, 'http://gw').searchParams
   const after = Number(q.get('after') || 0)
@@ -34,7 +35,7 @@ const answer = (url: string) => {
   const entries = after > 0
     ? gatewayLog.filter((e) => e.id > after).slice(0, lines)
     : gatewayLog.slice(-lines).reverse()
-  return { ok: true, status: 200, json: async () => ({ success: true, entries, hasMore: entries.length >= lines, newestId: gatewayLog.length ? gatewayLog[gatewayLog.length - 1].id : 0 }) } as unknown as Response
+  return { ok: true, status: 200, json: async () => ({ success: true, entries, hasMore: entries.length >= lines, newestId: gatewayLog.length ? gatewayLog[gatewayLog.length - 1].id : 0, logCreated }) } as unknown as Response
 }
 const logCalls = () => vi.mocked(apiFetch).mock.calls.map(([u]) => String(u)).filter((u) => u.includes('/logs/gateway'))
 const msgs = () => rows().map((r) => r.querySelector('.diag-logs-entry__msg')!.textContent)
@@ -44,6 +45,7 @@ const levels = () => Array.from(document.querySelectorAll('.diag-logs-entry__lev
 describe('DiagnosticsView log panel', () => {
   beforeEach(() => {
     gatewayLog = [...firstLog]
+    logCreated = '2026-12-26 03:43:04'
     vi.mocked(apiFetch).mockReset()
     vi.mocked(apiFetch).mockImplementation(async (url: string) => answer(url))
   })
@@ -87,6 +89,7 @@ describe('DiagnosticsView log panel', () => {
     await waitFor(() => expect(rows()).toHaveLength(6))
     // The container is recreated: system_logs.idb is new and its ids begin at 1 again.
     gatewayLog = [entry(1, 'INFO'), entry(2, 'ERROR'), entry(3, 'INFO')].map((e) => ({ ...e, message: `new ${e.message}` }))
+    logCreated = '2026-12-26 03:45:55'
     fireEvent.click(screen.getByTitle('Refresh'))
     await waitFor(() => expect(msgs()).toEqual(['new INFO line 1', 'new ERROR line 2', 'new INFO line 3']))
     // And it polls on from the new log's top, repeating nothing.
@@ -94,6 +97,21 @@ describe('DiagnosticsView log panel', () => {
     fireEvent.click(screen.getByTitle('Refresh'))
     await waitFor(() => expect(msgs()).toEqual(['new INFO line 1', 'new ERROR line 2', 'new INFO line 3', 'new WARN line 4']))
     expect(logCalls()[logCalls().length - 1]).toContain('after=3')
+  })
+
+  it('a new log that has grown past the cursor before the next poll is shown whole, once', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    // The log is recreated and reaches id 9 before the poll: newestId is not below the cursor (6).
+    gatewayLog = Array.from({ length: 9 }, (_, i) => ({ ...entry(i + 1, 'INFO'), message: `new line ${i + 1}` }))
+    logCreated = '2026-12-26 03:45:55'
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()).toEqual(gatewayLog.map((e) => e.message)))
+    // The same log on the next poll: no reset, it carries on after 9.
+    gatewayLog.push({ ...entry(10, 'WARN'), message: 'new line 10' })
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(msgs()).toEqual(gatewayLog.map((e) => e.message)))
+    expect(logCalls()[logCalls().length - 1]).toContain('after=9')
   })
 
   it('Refresh while paused fetches the log once and stays paused', async () => {

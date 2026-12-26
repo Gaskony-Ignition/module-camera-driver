@@ -121,6 +121,8 @@ export interface LogsResponse {
   hasMore?: boolean
   /** The largest id in the gateway's log (any logger); below the cursor once the log starts again. */
   newestId?: number
+  /** When the gateway's log was created (logging_sys_info); another value means a new log. */
+  logCreated?: string
 }
 
 /** Per-camera resource metrics from GET /data/camera-driver/metrics. */
