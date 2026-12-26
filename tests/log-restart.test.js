@@ -103,22 +103,29 @@ async function restartWithANewLog() {
   return after;
 }
 
-// The panel shows exactly the new log's newest entries, oldest first, up to the newest id it was
-// given (later lines may have come in since), and nothing of the old log.
+// The panel shows exactly the new log's newest entries, oldest first, up to the log's newest id
+// at its last answer (later lines may have come in since), and nothing of the old log.
 function assertShowsTheNewLog(got, answers) {
   const ok = answers.filter((a) => a.status === 200 && a.j && a.j.success);
-  const top = Math.max(0, ...ok.flatMap((a) => (a.j.entries || []).map((e) => e.id)));
+  const last = ok[ok.length - 1];
+  const top = Math.max(last.j.newestId || 0, ...(last.j.entries || []).map((e) => e.id));
   const expected = readLog().rows.filter((r) => r.id <= top).slice(-LOG_PAGE).map((r) => norm(r.message));
   assert.ok(expected.length > 0, 'the new log holds lines of this module');
   assert.deepStrictEqual(got, expected, 'the panel shows the new log\'s entries, oldest first, and none of the old log');
 }
 
-test.before(async () => {
-  admin = await t.login();
-  page = admin.page;
+// The panel, opened fresh on the log as it is now, and paused: from here only Refresh polls it.
+async function openPausedPanel() {
   await page.goto(t.GW + `${D}/connection-browser`, { waitUntil: 'domcontentloaded' });
   await page.locator('nav').getByRole('button', { name: 'Diagnostics', exact: true }).click();
   await t.until(async () => (await shown()).length > 0, 60000, 'the log panel\'s first lines');
+  await page.getByTitle('Pause live logs').click();
+  await page.getByTitle('Resume live logs').waitFor();
+}
+
+test.before(async () => {
+  admin = await t.login();
+  page = admin.page;
 });
 
 test.after(async () => { await t.closeBrowser(); });
@@ -127,8 +134,7 @@ test('Diagnostics log: the gateway restarted with a new log, the panel\'s next p
   // An old log well above where the new one will be at the panel's next poll.
   // (150: the route's rate limit is 600 requests a minute from one address.)
   await writeLogLines(150);
-  await page.getByTitle('Pause live logs').click();
-  await page.getByTitle('Resume live logs').waitFor();
+  await openPausedPanel();
   const cursor = cursorAfter(await refresh());
   assert.ok(cursor > 150, `the panel holds the old log up to id ${cursor}`);
 
@@ -141,6 +147,9 @@ test('Diagnostics log: the gateway restarted with a new log, the panel\'s next p
 });
 
 test('Diagnostics log: the new log has grown past the panel\'s cursor before its next poll: it still shows the new log', async () => {
+  // Opened on the log case 1 left: its cursor is near that log's top, which the next new log passes
+  // after a few lines.
+  await openPausedPanel();
   const cursor = cursorAfter(await refresh());
   assert.ok(cursor > 0, 'the panel holds a cursor');
 
