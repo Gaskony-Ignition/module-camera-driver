@@ -112,6 +112,9 @@ function stamp(file) {
   await ppage.goto(`${t.GW}/data/perspective/client/CameraTest/showcase`, { waitUntil: 'domcontentloaded' });
   await t.until(async () => (await ppage.locator('video').evaluateAll((vs) => vs.filter((v) => v.readyState >= 2 && v.currentTime > 0.5).length)) >= 5, 90000, 'five playing');
   await ppage.waitForTimeout(1500);
+  // Perspective's docked app-bar handle (its trial-mode notice on an unlicensed gateway) floats
+  // over the grid's bottom-right tile: client chrome, not the module. Hide it.
+  await ppage.addStyleTag({ content: '.app-bar { display: none !important; }' });
   const root = ppage.locator('[data-component="ia.container.flex"]').first();
   await root.screenshot({ path: path.join(OUT, 'perspective-camera-viewer-grid.png') });
   stamp(path.join(OUT, 'perspective-camera-viewer-grid.png'));
