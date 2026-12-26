@@ -336,7 +336,14 @@ describe('DiagnosticsView log panel', () => {
     const before = logCalls().length
     const tokens = vi.mocked(gatewayWriteHeaders).mock.calls.length
     refusals = 1
+    // The retry's answer waits until the panel has been looked at between the 403 and it.
+    const release = hold((u) => u.includes('after=6') && refusals === 0)
     fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(logCalls()).toHaveLength(before + 2))
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+    // No permission note after the 403, not even until the retry is answered.
+    expect(screen.queryByRole('status')).toBeNull()
+    release()
     await waitFor(() => expect(rows()).toHaveLength(7))
     expect(logCalls().slice(before)).toEqual([expect.stringContaining('after=6'), expect.stringContaining('after=6')])
     expect(vi.mocked(resetCsrfToken)).toHaveBeenCalledTimes(1)
@@ -354,5 +361,11 @@ describe('DiagnosticsView log panel', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(logCalls()).toHaveLength(before + 2)
     expect(rows()).toHaveLength(6)
+    // Once a refresh is answered (the permission granted), the note goes.
+    gatewayLog.push(entry(7, 'ERROR'))
+    refusals = 0
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(rows()).toHaveLength(7))
+    expect(screen.queryByRole('status')).toBeNull()
   })
 })
