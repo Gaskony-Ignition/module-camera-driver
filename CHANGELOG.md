@@ -179,6 +179,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a fresh one, and reads the log; only a second 403 shows "Only a gateway administrator
   (Write permission) can read the module log." It used to show that note to an administrator
   until the next refresh (10 s, or the next Refresh while paused).
+- Connection Browser: a CSRF session request (`/data/app/session`) that never answered (a
+  gateway still starting, or overloaded) hung the page's writes until it was reloaded: the
+  Diagnostics log stopped refreshing, Refresh did nothing, and PTZ commands from the camera
+  panel's PTZ pad never went out. The token was fetched once with no timeout and the pending
+  request kept for the page. It now times out after 5 s, as the module's other requests do,
+  and a request that times out, fails or is answered with an error status is not kept: that
+  write goes out without a token, and the next one asks for the token again.
 - Connection Browser Live View: a 2x2 grid now fits whole at 1366 x 640 with no page scroll.
   The app used to grow to its content's height inside the gateway page, so the gateway page
   scrolled (and the status bar went with it) instead of the module's own content area; it is

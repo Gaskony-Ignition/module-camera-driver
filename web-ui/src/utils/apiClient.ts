@@ -40,13 +40,29 @@ let csrfPromise: Promise<string | null> | null = null
  * The gateway web session's CSRF token. The gateway's own web UI reads it from
  * GET /data/app/session (field csrfToken) and sends it as X-CSRF-Token on every write; the
  * module's PTZ POSTs require the same when the caller is signed in with the session cookie.
+ *
+ * The answer is cached for the page, but only a definite one: a session request that times out
+ * (DEFAULT_TIMEOUT, as apiFetch; the signal also ends a stalled body read), fails on the network
+ * or is answered with an error status resolves null for this caller and is forgotten, so the next
+ * write asks again. Caching a stalled request would hang every later write (the Diagnostics log,
+ * its Refresh, PtzPad) until the page was reloaded.
  */
 function csrfToken(): Promise<string | null> {
   if (!csrfPromise) {
-    csrfPromise = fetch('/data/app/session', { credentials: 'same-origin' })
-      .then(r => (r.ok ? r.json() : null))
+    const pending: Promise<string | null> = fetch('/data/app/session', {
+      credentials: 'same-origin',
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT),
+    })
+      .then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        return r.json()
+      })
       .then(j => (j && typeof j.csrfToken === 'string' ? j.csrfToken : null))
-      .catch(() => null)
+      .catch(() => {
+        if (csrfPromise === pending) csrfPromise = null
+        return null
+      })
+    csrfPromise = pending
   }
   return csrfPromise
 }
