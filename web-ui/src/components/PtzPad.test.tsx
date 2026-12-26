@@ -5,9 +5,12 @@
  * release still reaches the camera (review r5 finding 2), but not once a newer command has gone
  * out, which a late retry would undo. That is checked once the token has come, just before each
  * request goes: a Stop pressed while a move waits for its token goes out alone (review r6).
+ * Commands go one at a time, each after the one before it has been answered; a hold also ends
+ * on blur (the button's or the window's) and touchcancel; and a pad that goes while the camera
+ * may be moving sends a Stop (review r7).
  */
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import PtzPad from './PtzPad'
 import { apiFetch, gatewayWriteHeaders, resetCsrfToken } from '../utils/apiClient'
 
@@ -82,20 +85,21 @@ describe('PtzPad', () => {
     expect(posts('stop')).toHaveLength(2)
   })
 
-  it('a move refused after the Stop that followed it is not sent again: the camera is not set moving after its Stop', async () => {
+  it('a move refused while its Stop waits is not sent again: the Stop goes out after the move\'s answer, and last', async () => {
     render(<PtzPad deviceName="Cam" />)
     const right = screen.getByRole('button', { name: 'Pan right' })
     const move = deferred()
     answers.move = [move.promise]
     fireEvent.mouseDown(right)
     await waitFor(() => expect(posts('move')).toHaveLength(1))
+    // The Stop on release waits for the move's answer, which is a 403.
     fireEvent.mouseUp(right)
-    await waitFor(() => expect(posts('stop')).toHaveLength(1))
-    // The move's answer comes after the Stop went out: a 403.
-    move.resolve(403)
     await settle()
-    expect(posts('move')).toHaveLength(1)
-    expect(posts('stop')).toHaveLength(1)
+    expect(posts('stop')).toHaveLength(0)
+    move.resolve(403)
+    await waitFor(() => expect(posts('stop')).toHaveLength(1))
+    await settle()
+    expect(order()).toEqual(['move', 'stop'])
     expect(toastText()).toBe('')
   })
 
@@ -111,9 +115,9 @@ describe('PtzPad', () => {
     move.resolve(403)
     await waitFor(() => expect(vi.mocked(resetCsrfToken)).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(vi.mocked(gatewayWriteHeaders)).toHaveBeenCalledTimes(2))
-    // The Stop on release, while the move's retry waits for its token.
+    // The Stop on release, while the move's retry waits for its token: it waits its turn.
     fireEvent.mouseUp(right)
-    await waitFor(() => expect(vi.mocked(gatewayWriteHeaders)).toHaveBeenCalledTimes(3))
+    await settle()
     expect(posts('stop')).toHaveLength(0)
     releaseTokens()
     await waitFor(() => expect(posts('stop')).toHaveLength(1))
@@ -129,11 +133,104 @@ describe('PtzPad', () => {
     const releaseTokens = holdTokens()
     fireEvent.mouseDown(right)
     await waitFor(() => expect(vi.mocked(gatewayWriteHeaders)).toHaveBeenCalledTimes(1))
+    // The Stop waits its turn behind the move.
     fireEvent.mouseUp(right)
-    await waitFor(() => expect(vi.mocked(gatewayWriteHeaders)).toHaveBeenCalledTimes(2))
+    await settle()
+    expect(vi.mocked(gatewayWriteHeaders)).toHaveBeenCalledTimes(1)
     releaseTokens()
     await waitFor(() => expect(posts('stop')).toHaveLength(1))
     await settle()
     expect(order()).toEqual(['stop'])
+  })
+
+  it('a Stop on a short tap is not sent before the move has been answered: the camera gets them in order', async () => {
+    render(<PtzPad deviceName="Cam" />)
+    const right = screen.getByRole('button', { name: 'Pan right' })
+    const move = deferred()
+    answers.move = [move.promise]
+    fireEvent.mouseDown(right)
+    await waitFor(() => expect(posts('move')).toHaveLength(1))
+    fireEvent.mouseUp(right)
+    await settle()
+    expect(order()).toEqual(['move'])
+    move.resolve(200)
+    await waitFor(() => expect(posts('stop')).toHaveLength(1))
+    await settle()
+    expect(order()).toEqual(['move', 'stop'])
+    expect(posts('stop').map(tokenOf)).toEqual(['t1'])
+  })
+
+  it('a pad that goes during a hold sends a Stop', async () => {
+    const { unmount } = render(<PtzPad deviceName="Cam" />)
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Pan right' }))
+    await waitFor(() => expect(posts('move')).toHaveLength(1))
+    unmount()
+    await waitFor(() => expect(posts('stop')).toHaveLength(1))
+    expect(order()).toEqual(['move', 'stop'])
+  })
+
+  it('a pad that goes while a move waits for its token sends only a Stop: the move is dropped', async () => {
+    const { unmount } = render(<PtzPad deviceName="Cam" />)
+    const releaseTokens = holdTokens()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Tilt up' }), { key: 'Enter' })
+    await waitFor(() => expect(vi.mocked(gatewayWriteHeaders)).toHaveBeenCalledTimes(1))
+    unmount()
+    releaseTokens()
+    await waitFor(() => expect(posts('stop')).toHaveLength(1))
+    await settle()
+    expect(order()).toEqual(['stop'])
+  })
+
+  it('a pad that goes after its Stop, or that never moved the camera, sends nothing more', async () => {
+    const first = render(<PtzPad deviceName="Cam" />)
+    first.unmount()
+    await settle()
+    expect(order()).toEqual([])
+    const second = render(<PtzPad deviceName="Cam" />)
+    const right = screen.getByRole('button', { name: 'Pan right' })
+    fireEvent.mouseDown(right)
+    await waitFor(() => expect(posts('move')).toHaveLength(1))
+    fireEvent.mouseUp(right)
+    await waitFor(() => expect(posts('stop')).toHaveLength(1))
+    second.unmount()
+    await settle()
+    expect(order()).toEqual(['move', 'stop'])
+  })
+
+  describe('a hold that loses its release', () => {
+    beforeEach(() => { vi.useFakeTimers() })
+    afterEach(() => { vi.useRealTimers() })
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+    for (const [how, start, end] of [
+      ['an Enter hold whose button loses focus (Tab, a click elsewhere)', (b: HTMLElement) => fireEvent.keyDown(b, { key: 'Enter' }), (b: HTMLElement) => fireEvent.blur(b)],
+      ['a Space hold when the window loses focus (Alt-Tab)', (b: HTMLElement) => fireEvent.keyDown(b, { key: ' ' }), () => fireEvent.blur(window)],
+      ['a mouse hold when the window loses focus', (b: HTMLElement) => fireEvent.mouseDown(b), () => fireEvent.blur(window)],
+      ['a touch hold that is cancelled (a scroll gesture, a system dialog)', (b: HTMLElement) => fireEvent.touchStart(b), (b: HTMLElement) => fireEvent.touchCancel(b)],
+    ] as const) {
+      it(`${how} ends: a Stop, and the 2 s repeat stops`, async () => {
+        render(<PtzPad deviceName="Cam" />)
+        const right = screen.getByRole('button', { name: 'Pan right' })
+        start(right)
+        await advance(0)
+        await advance(2_000)
+        expect(order()).toEqual(['move', 'move'])
+        end(right)
+        await advance(0)
+        expect(order()).toEqual(['move', 'move', 'stop'])
+        await advance(6_000)
+        expect(order()).toEqual(['move', 'move', 'stop'])
+      })
+    }
+
+    it('a blur with no hold sends nothing', async () => {
+      render(<PtzPad deviceName="Cam" />)
+      const right = screen.getByRole('button', { name: 'Pan right' })
+      fireEvent.blur(right)
+      fireEvent.blur(window)
+      fireEvent.touchCancel(right)
+      await advance(3_000)
+      expect(order()).toEqual([])
+    })
   })
 })

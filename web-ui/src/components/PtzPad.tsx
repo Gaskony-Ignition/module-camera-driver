@@ -35,21 +35,29 @@ function PtzPad({ deviceName }: PtzPadProps) {
     showToast(message, 'error')
   }, [])
 
-  // Each command sent, newest last: a retry goes out only while its command is still the newest.
+  // Each command sent, newest last: a command goes out only while it is still the newest.
   const sent = useRef(0)
+  // The commands, one at a time: each is sent once the one before it has been answered.
+  const queue = useRef<Promise<void>>(Promise.resolve())
+  // The last command was a move: the camera may be moving until a Stop.
+  const moving = useRef(false)
 
+  // One command at a time, in order. The gateway runs each request on its own thread with its
+  // own SOAP call to the camera, so a Stop sent while a move is still in flight (a short tap) can
+  // reach the camera first, and the camera then moves until its own 5 s timeout. A command waits
+  // for the one before it, and goes out (the first time or again) only while it is still the
+  // newest: checked once its token has come, just before the request goes, so queued repeats of a
+  // move are dropped and a move cannot follow its Stop.
+  //
   // A 403 can be a CSRF token from a session that has ended (a gateway restart, a new sign-in) or
   // one the session could not give: the token is dropped and the command sent once more with a
-  // fresh one, so a Stop on release still reaches the camera. A command goes out (first time or
-  // again) only while it is still the newest: a move sent after the Stop that followed it would
-  // start the camera moving again, and a Stop sent after a new move would stop that one.
-  const post = useCallback((url: string) => {
+  // fresh one, so a Stop on release still reaches the camera.
+  const post = useCallback((url: string, isMove: boolean) => {
     const mine = ++sent.current
+    moving.current = isMove
     const send = async (retry: boolean): Promise<void> => {
+      if (sent.current !== mine) return
       const headers = await gatewayWriteHeaders()
-      // Checked here, once the token has come and just before the request goes: a Stop pressed
-      // while a move waited for its token would otherwise go out just after that move, and the
-      // gateway may run the two in either order.
       if (sent.current !== mine) return
       const response = await apiFetch(url, { method: 'POST', headers })
       if (response.status === 403) {
@@ -64,7 +72,8 @@ function PtzPad({ deviceName }: PtzPadProps) {
         report(`PTZ command failed (HTTP ${response.status})${text ? `: ${text.slice(0, 160)}` : ''}`)
       }
     }
-    send(true).catch((e: unknown) => report(`PTZ command failed: ${e instanceof Error ? e.message : String(e)}`))
+    const run = () => send(true).catch((e: unknown) => report(`PTZ command failed: ${e instanceof Error ? e.message : String(e)}`))
+    queue.current = queue.current.then(run)
   }, [report])
 
   const clearHold = useCallback(() => {
@@ -73,19 +82,39 @@ function PtzPad({ deviceName }: PtzPadProps) {
       held.current = null
     }
   }, [])
-  useEffect(() => clearHold, [clearHold])
 
   const move = useCallback((pan: number, tilt: number, zoom: number) => {
     clearHold()
     const url = API_ENDPOINTS.ptzMove(deviceName, pan, tilt, zoom)
-    post(url)
-    held.current = window.setInterval(() => post(url), REPEAT_MS)
+    post(url, true)
+    held.current = window.setInterval(() => post(url, true), REPEAT_MS)
   }, [deviceName, post, clearHold])
 
   const stop = useCallback(() => {
     clearHold()
-    post(API_ENDPOINTS.ptzStop(deviceName))
+    post(API_ENDPOINTS.ptzStop(deviceName), false)
   }, [deviceName, post, clearHold])
+
+  // A hold ends when it is released, and also when the button loses focus (Tab, a click
+  // elsewhere: the keyup then goes to another element), the window does (Alt-Tab), or the touch
+  // is cancelled (a scroll gesture, a system dialog); otherwise the 2 s repeat ran on and the
+  // camera kept moving.
+  const endHold = useCallback(() => {
+    if (held.current !== null) stop()
+  }, [stop])
+  useEffect(() => {
+    window.addEventListener('blur', endHold)
+    return () => window.removeEventListener('blur', endHold)
+  }, [endHold])
+
+  // When the pad goes (stream closed, camera switched, view changed) while the camera may be
+  // moving (a hold, or a move still waiting to go out), it sends a Stop: the Stop is then the
+  // newest command, so a move still waiting is dropped.
+  const stopRef = useRef(stop)
+  useEffect(() => { stopRef.current = stop }, [stop])
+  useEffect(() => () => {
+    if (held.current !== null || moving.current) stopRef.current()
+  }, [])
 
   const press = useCallback((pan: number, tilt: number, zoom: number) =>
     (e: React.MouseEvent | React.TouchEvent) => {
@@ -96,8 +125,8 @@ function PtzPad({ deviceName }: PtzPadProps) {
   const release = useCallback((e: React.MouseEvent | React.TouchEvent) => {
     e.preventDefault()
     // Leaving a button that was never pressed is not a release.
-    if (held.current !== null) stop()
-  }, [stop])
+    endHold()
+  }, [endHold])
 
   // Enter/Space mirror the mouse/touch hold: a native <button> is already in
   // the Tab order, but with only onMouseDown/onMouseUp bound, Enter/Space did
@@ -109,6 +138,8 @@ function PtzPad({ deviceName }: PtzPadProps) {
     onMouseLeave: release,
     onTouchStart: press(pan, tilt, zoom),
     onTouchEnd: release,
+    onTouchCancel: release,
+    onBlur: endHold,
     onKeyDown: (e: React.KeyboardEvent) => {
       if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
         e.preventDefault()

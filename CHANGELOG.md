@@ -195,11 +195,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connection Browser PTZ pad: a command refused (403) for a stale CSRF token (after a gateway
   restart or a new sign-in) is sent once more with a fresh token, as the log panel does. A
   Stop on release used to be lost with a "PTZ command failed (HTTP 403)" toast, and the camera
-  kept moving until its own timeout. A command goes out, the first time or again, only while
-  it is still the newest one: this is checked once its token has come, just before the request
-  is sent, so a move cannot follow its Stop and set the camera moving again (the two requests
-  run side by side at the gateway, in either order). A Stop pressed while a move still waits
-  for its token goes out alone.
+  kept moving until its own timeout.
+- Connection Browser PTZ pad: commands go one at a time, each once the one before it has been
+  answered. The gateway runs each request on its own thread with its own call to the camera, so
+  a short tap's Stop, sent while the move was still in flight, could reach the camera first,
+  and the camera then moved until its own 5 s timeout. A command waiting its turn is dropped if
+  a newer one has been sent (checked once its token has come, just before it goes), so a held
+  button's queued repeats do not pile up and a Stop pressed while a move still waits goes out
+  alone.
+- Connection Browser PTZ pad: a hold now also ends when the button loses focus (Tab, a click
+  elsewhere: an Enter or Space hold's keyup then went to another element), when the window
+  does (Alt-Tab), and on a cancelled touch (a scroll gesture, a system dialog). The 2 s repeat
+  ran on and the camera kept moving until the button was pressed and released again.
+- Connection Browser PTZ pad: a pad that goes while the camera may be moving (a hold, or a move
+  still waiting to go out, when the stream is closed or the view changed) sends a Stop, and a
+  move still waiting is dropped. It used to leave the camera moving with no pad to stop it.
 - Connection Browser Live View: a 2x2 grid now fits whole at 1366 x 640 with no page scroll.
   The app used to grow to its content's height inside the gateway page, so the gateway page
   scrolled (and the status bar went with it) instead of the module's own content area; it is

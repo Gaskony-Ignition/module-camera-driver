@@ -168,6 +168,35 @@ test('Cameras: a PTZ Stop refused for a stale CSRF token is sent again with a fr
   await inline.waitFor({ state: 'detached' });
 });
 
+// A keyboard hold whose keyup goes elsewhere: Enter held on Pan right, then focus leaves the
+// button (as Tab or a click elsewhere does) with Enter still down. The hold ends there: the
+// camera gets a Stop, and no move after it (the 2 s repeat used to run on, the camera moving
+// until the button was pressed again).
+test('Cameras: a PTZ hold with Enter ends when the button loses focus: the camera gets a Stop and no move after it', async () => {
+  await view('Cameras');
+  await card(PTZ).getByRole('button', { name: /^Stream$/ }).first().click();
+  const inline = page.locator('.inline-stream-wrapper');
+  await inline.waitFor({ timeout: 30000 });
+  await t.camReset();
+  const right = page.getByRole('button', { name: 'Pan right' });
+  await right.focus();
+  await page.keyboard.down('Enter');
+  try {
+    await t.until(async () => (await t.camLog()).log.some((e) => e.op === 'ContinuousMove'), 10000, 'ContinuousMove');
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await t.until(async () => (await t.camLog()).log.some((e) => e.op === 'Stop'), 10000, 'Stop when the button lost focus');
+    // Longer than two 2 s repeats: nothing more reaches the camera after its Stop.
+    await t.sleep(4500);
+    const ops = (await t.camLog()).log.map((e) => e.op).filter((op) => op === 'ContinuousMove' || op === 'Stop');
+    assert.strictEqual(ops[ops.length - 1], 'Stop', `a move reached the camera after its Stop: ${ops.join(', ')}`);
+    assert.strictEqual(ops.filter((op) => op === 'Stop').length, 1, `one Stop: ${ops.join(', ')}`);
+  } finally {
+    await page.keyboard.up('Enter');
+  }
+  await inline.getByRole('button', { name: 'Stop', exact: true }).click();
+  await inline.waitFor({ state: 'detached' });
+});
+
 test('Inline stream: Copy gateway URL and Copy direct URI copy the URLs shown, without credentials', async () => {
   await view('Cameras');
   await card(PTZ).getByRole('button', { name: /^Stream$/ }).first().click();
