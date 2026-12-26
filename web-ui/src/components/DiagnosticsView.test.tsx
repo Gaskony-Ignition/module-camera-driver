@@ -7,7 +7,7 @@
  * the rows it already held, the panel repeated them under one React key, and filtering left
  * the repeated rows behind. These tests feed the panel the route's real answer shape.
  */
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import DiagnosticsView from './DiagnosticsView'
 import { apiFetch, gatewayWriteHeaders, resetCsrfToken } from '../utils/apiClient'
@@ -43,6 +43,29 @@ const answer = (url: string) => {
     : gatewayLog.slice(-lines).reverse()
   return { ok: true, status: 200, json: async () => ({ success: true, entries, hasMore: entries.length >= lines, newestId: gatewayLog.length ? gatewayLog[gatewayLog.length - 1].id : 0, ...(logCreated === undefined ? {} : { logCreated }) }) } as unknown as Response
 }
+// A request the test holds: `hold(match)` makes the next log request whose URL matches wait until
+// the returned release() is called, and answers it from the gateway's log as it is then.
+let held: { match: (url: string) => boolean, gate: Promise<void> } | null = null
+const hold = (match: (url: string) => boolean) => {
+  let release!: () => void
+  held = { match, gate: new Promise<void>((r) => { release = r }) }
+  return () => release()
+}
+// Runs `change` just before the gateway answers the next log request whose URL matches.
+let onRequest: { match: (url: string) => boolean, change: () => void } | null = null
+const fetchMock = async (url: string) => {
+  if (held && held.match(url)) {
+    const { gate } = held
+    held = null
+    await gate
+  }
+  if (onRequest && onRequest.match(url)) {
+    const { change } = onRequest
+    onRequest = null
+    change()
+  }
+  return answer(url)
+}
 const logCalls = () => vi.mocked(apiFetch).mock.calls.map(([u]) => String(u)).filter((u) => u.includes('/logs/gateway'))
 const msgs = () => rows().map((r) => r.querySelector('.diag-logs-entry__msg')!.textContent)
 const rows = () => Array.from(document.querySelectorAll('.diag-logs-entry'))
@@ -59,7 +82,9 @@ describe('DiagnosticsView log panel', () => {
     vi.mocked(resetCsrfToken).mockClear()
     vi.mocked(gatewayWriteHeaders).mockClear()
     vi.mocked(apiFetch).mockReset()
-    vi.mocked(apiFetch).mockImplementation(async (url: string) => answer(url))
+    held = null
+    onRequest = null
+    vi.mocked(apiFetch).mockImplementation(fetchMock)
   })
 
   it('a later poll asks only for newer entries and repeats none; the level filter then shows that level only', async () => {
@@ -147,6 +172,35 @@ describe('DiagnosticsView log panel', () => {
     await waitFor(() => expect(msgs()[msgs().length - 1]).toBe('WARN line 2001'))
     expect(logCalls()[logCalls().length - 1]).toContain('after=2000')
     expect(afterGap()).toBe('INFO line 1701')
+  })
+
+  it('a Refresh while a refresh is in flight waits for it: one request per cursor, and the gap marker where the lines were skipped', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    for (let id = 7; id <= 2000; id++) gatewayLog.push(entry(id, 'INFO'))
+    const before = logCalls().length
+    // The first refresh's page is held; a second Refresh comes while it is in flight.
+    const release = hold((u) => u.includes('after=6'))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(logCalls()).toHaveLength(before + 1))
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    // 100 more lines arrive before the first refresh's page is answered.
+    for (let id = 2001; id <= 2100; id++) gatewayLog.push(entry(id, 'INFO'))
+    release()
+    await waitFor(() => expect(msgs()[msgs().length - 1]).toBe('INFO line 2100'))
+    // The second refresh starts after the first ends, from its cursor, and finds nothing more.
+    await waitFor(() => expect(logCalls()).toHaveLength(before + 4))
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+    expect(logCalls().slice(before)).toEqual([
+      expect.stringContaining('after=6'), expect.stringMatching(/lines=300&moduleOnly=true$/),
+      expect.stringMatching(/lines=1&.*after=206$/), expect.stringContaining('after=2100'),
+    ])
+    // The page above the old cursor, the marker, then the newest 300, unbroken.
+    expect(msgs()).toEqual([...gatewayLog.slice(6, 206), ...gatewayLog.slice(-300)].map((e) => e.message))
+    expect(document.querySelectorAll('.diag-logs-body [role="separator"]')).toHaveLength(1)
+    expect(gap()!.previousElementSibling?.querySelector('.diag-logs-entry__msg')?.textContent).toBe('INFO line 206')
+    expect(afterGap()).toBe('INFO line 1801')
   })
 
   it('after the gateway\'s log starts again (ids from 1), the panel shows the new log, once', async () => {

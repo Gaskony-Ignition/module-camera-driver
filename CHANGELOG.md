@@ -156,6 +156,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never caught up above 50 lines a second. A one-line request after the first page tells a gap
   from two pages that just meet. At most three requests a refresh (four when the log starts
   again).
+- Diagnostics log: one log refresh runs at a time. A Refresh that came while a refresh or the
+  10 s poll was in flight sent the same cursor again, and with a backlog past 500 lines and new
+  lines arriving in between, the second to finish put the "Lines skipped" marker between two
+  unbroken rows and left the real gap unmarked. A poll that comes while a refresh runs is now
+  skipped; a Refresh runs once more after it.
 - Diagnostics log: after the gateway's log starts again (its container recreated, so
   `system_logs.idb` is new and its ids begin at 1), the panel shows the new log. It kept asking
   for lines after its old cursor and showed nothing new until the view was opened again. The

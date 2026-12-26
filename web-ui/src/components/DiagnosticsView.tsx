@@ -108,14 +108,13 @@ function DiagnosticsView() {
     setModuleLogs([...allLogsRef.current])
   }, [])
 
-  // Pause stops the 10 s feed; Refresh (manual) still fetches the log once, and it stays paused.
-  // A refresh asks for the LOG_PAGE oldest entries above the cursor. When there are more, it asks
-  // for the newest MAX_LOG_ENTRIES - LOG_PAGE as well: a backlog up to MAX_LOG_ENTRIES (what the
-  // panel holds) comes whole, and a bigger one shows the newest lines at once, after a gap marker,
-  // instead of walking it oldest-first. At most three requests (a one-line probe tells a gap
-  // from two pages that just meet), four when the log starts again.
-  const fetchLogs = useCallback(async (manual = false) => {
-    if (logPaused && !manual) return
+  // One refresh: the LOG_PAGE oldest entries above the cursor. When there are more, the newest
+  // MAX_LOG_ENTRIES - LOG_PAGE as well: a backlog up to MAX_LOG_ENTRIES (what the panel holds)
+  // comes whole, and a bigger one shows the newest lines at once, after a gap marker, instead of
+  // walking it oldest-first. At most three requests (a one-line probe tells a gap from two pages
+  // that just meet); a log that starts again takes two (the reset page, then the new log's newest
+  // from no cursor). Each can be asked twice for a stale CSRF token, so six at most.
+  const refreshLogsOnce = useCallback(async () => {
     try {
       for (;;) {
         const after = lastEventIdRef.current
@@ -165,7 +164,31 @@ function DiagnosticsView() {
     } catch {
       // silently ignore -- log panel is non-critical
     }
-  }, [logPaused, fetchLogPage, holdLogEntries])
+  }, [fetchLogPage, holdLogEntries])
+
+  // One log refresh at a time. Two that overlap send the same cursor, and the second to finish
+  // would set the gap marker from its own tail, between rows the first one held unbroken. A poll
+  // that comes while one runs is skipped (the one running covers it); a Refresh (manual) runs once
+  // more after it, so it still fetches what arrived meanwhile. Pause stops the 10 s feed; Refresh
+  // still fetches the log once, and it stays paused.
+  const logBusyRef = useRef(false)
+  const logAgainRef = useRef(false)
+  const fetchLogs = useCallback(async (manual = false) => {
+    if (logPaused && !manual) return
+    if (logBusyRef.current) {
+      if (manual) logAgainRef.current = true
+      return
+    }
+    logBusyRef.current = true
+    try {
+      do {
+        logAgainRef.current = false
+        await refreshLogsOnce()
+      } while (logAgainRef.current)
+    } finally {
+      logBusyRef.current = false
+    }
+  }, [logPaused, refreshLogsOnce])
 
   // -- Auto-scroll to bottom when new entries arrive -----------------------
 
