@@ -152,10 +152,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Diagnostics log: a backlog bigger than the panel holds (more than 500 lines between two
   refreshes, such as a reconnect storm across many cameras) shows the newest lines at once,
   after a "Lines skipped" marker where the lines in between were left out. The panel no longer
-  walks the backlog oldest-first 500 lines a refresh, which left its newest row minutes old, or
-  never caught up above 50 lines a second. A one-line request after the first page tells a gap
-  from two pages that just meet. At most three requests a refresh (four when the log starts
-  again).
+  walks the backlog oldest-first 600 lines a refresh, which left its newest row minutes old, or
+  never caught up above 60 lines a second. A one-line request after the first page tells a gap
+  from two pages that just meet. At most three requests a refresh (two when the log starts
+  again), six when each is asked again for a stale CSRF token.
 - Diagnostics log: one log refresh runs at a time. A Refresh that came while a refresh or the
   10 s poll was in flight sent the same cursor again, and with a backlog past 500 lines and new
   lines arriving in between, the second to finish put the "Lines skipped" marker between two
