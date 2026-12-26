@@ -151,6 +151,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `system_logs.idb` is new and its ids begin at 1), the panel shows the new log. It kept asking
   for lines after its old cursor and showed nothing new until the view was opened again. The
   route's answer now carries `newestId`.
+- Diagnostics log: a new gateway log that has already grown past the panel's cursor before the
+  next refresh is also picked up; the panel used to carry on from its old cursor and miss the
+  new log's first lines. The route's answer now carries `logCreated` (when the gateway created
+  its log, the `logging_sys_info` row of `system_logs.idb`), and the panel starts again when it
+  changes.
 - Diagnostics: Refresh while the log is paused fetches the log once and leaves it paused. It
   refreshed the cards only.
 - Connection Browser Live View: a 2x2 grid now fits whole at 1366 x 640 with no page scroll.

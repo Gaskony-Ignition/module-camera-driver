@@ -253,7 +253,8 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Live View layout: 2x2 fits whole at 1366 x 640 (every tile inside the viewport and its card, no page scroll, no inner scroll bar); at 1920 x 1080 the room goes to the tiles | Connection Browser | `tests/connection-browser.test.js` "Live View: at 1366x640 the 2x2 grid fits whole with no page or inner scroll; at 1920x1080 the room goes to the tiles" (in the gateway's own page, banners included; the gateway's own left nav is not counted: on 2027 its menu scrolls at 640 px) | connection-browser, real2027 |
 | Manage Groups: create (button, Enter), rename, delete, kept after reload | Connection Browser | `tests/connection-browser.test.js` "Live View: Manage Groups creates (button and Enter), renames and deletes a group" | connection-browser, real2027 |
 | Diagnostics: log lines, Refresh (also while paused: one fetch, stays paused), Pause/Resume, Auto-scroll | Connection Browser | `tests/connection-browser.test.js` "Diagnostics: the administrator sees this module's log; Refresh, pause and auto-scroll work"; `web-ui/src/components/DiagnosticsView.test.tsx` "Refresh while paused ..." | connection-browser, real2027 |
-| Diagnostics log: a burst of more than one page between refreshes shown whole; the log starting again (ids from 1) picked up | Connection Browser, HTTP API | `gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/GatewayLogHandlerTest.java` (the route on a real SQLite file: oldest first above `after`, paging while `hasMore`, `newestId`); `web-ui/src/components/DiagnosticsView.test.tsx` "a burst ...", "after the gateway's log starts again ..." | junit, vitest |
+| Diagnostics log: a burst of more than one page between refreshes shown whole; the log starting again (ids from 1) picked up, also once the new log has passed the panel's cursor | Connection Browser, HTTP API | `gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/GatewayLogHandlerTest.java` (the route on a real SQLite file: oldest first above `after`, paging while `hasMore`, `newestId`, `logCreated` the same past pruning and new for a recreated file); `web-ui/src/components/DiagnosticsView.test.tsx` "a burst ...", "after the gateway's log starts again ...", "a new log that has grown past the cursor ..." | junit, vitest |
+| Diagnostics log across a gateway restart with a new log: `system_logs.idb` deleted and the gateway restarted with the panel open (paused, polled by Refresh), signed in again in the same browser; the panel shows exactly the new log's entries. Case 1: the next poll comes while the new log is below the panel's cursor; case 2: the new log is grown past the cursor first. Each case asserts its own condition from the poll's `newestId` | Connection Browser | `tests/log-restart.test.js` "Diagnostics log: the gateway restarted with a new log, the panel's next poll below its cursor ...", "... the new log has grown past the panel's cursor before its next poll ..." (runs after every other file: it restarts the gateway) | log-restart, real2027 |
 | Diagnostics: level filter | Connection Browser | `tests/connection-browser.test.js` "Diagnostics: the level filter shows only that level" | connection-browser, real2027 |
 | Dedicated Page | Connection Browser | `tests/connection-browser.test.js` "Dedicated Page opens the stand-alone app in a new tab" (found by its accessible name, which starts with the visible text; unit: web-ui Sidebar.test.tsx) | connection-browser, real2027 |
 | Read DeviceInfo | OPC UA | `tests/opc.test.js` "OPC UA read: DeviceInfo holds what the camera reported" | opc, real2027 |
@@ -272,7 +273,7 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 Each command runs from the repository root with bash and exits 0 only when every test in the
 suite passed. The real-gateway suites are the release run, on the signed file for their Ignition
 version: each sets `CAMDRV_MODL` to that file by its exact name, the version read from
-`build.gradle.kts` — `build/CameraDriver-<version>.modl` for the six 8.3 rows,
+`build.gradle.kts` — `build/CameraDriver-<version>.modl` for the seven 8.3 rows,
 `build/CameraDriver-<version>-ignition2027.modl` for `real2027` — so it names exactly one path
 (never `*.unsigned.modl`, never the other Ignition version's file, never another version's file
 left in `build/`; `build/*.modl` would also match the 2027 file). `tests/rig.js` then installs that
@@ -280,7 +281,7 @@ file, stops at once if it is missing, unsigned or requires another Ignition majo
 and starts the gateway without `-Dignition.allowunsignedmodules=true`; `env -u` clears
 `REUSE_RIG` and `TEST_PATTERN` (and, on the 8.3 rows, `IGNITION_IMAGE`, so they run on 8.3.10),
 so a pass covers every test on a fresh gateway. `real2027` is every real-gateway test file (those
-of the six rows above) in one run on Ignition 2027.2.0-beta4 with the signed 2027 file
+of the seven rows above) in one run on Ignition 2027.2.0-beta4 with the signed 2027 file
 (`./gradlew build -Ptarget2027`); 2027 is Inductive Automation's beta. Run the real-gateway rows
 one after the other: each starts its own gateway. Everyday runs use `node tests/run.js <suite>`
 and the unsigned build.
@@ -299,6 +300,7 @@ gateway runs it.
 | security | `env -u REUSE_RIG -u TEST_PATTERN -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js security` |
 | devices | `env -u REUSE_RIG -u TEST_PATTERN -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js devices` |
 | perspective | `env -u REUSE_RIG -u TEST_PATTERN -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js perspective` |
+| log-restart | `env -u REUSE_RIG -u TEST_PATTERN -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js log-restart` |
 | connection-browser | `env -u REUSE_RIG -u TEST_PATTERN -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js connection-browser` |
 | opc | `env -u REUSE_RIG -u TEST_PATTERN -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/run.js opc` |
 | real2027 | `env -u REUSE_RIG -u TEST_PATTERN IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts)-ignition2027.modl" node tests/run.js` |
