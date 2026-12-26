@@ -253,7 +253,7 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | Live View layout: 2x2 fits whole at 1366 x 640 (every tile inside the viewport and its card, no page scroll, no inner scroll bar); at 1920 x 1080 the room goes to the tiles | Connection Browser | `tests/connection-browser.test.js` "Live View: at 1366x640 the 2x2 grid fits whole with no page or inner scroll; at 1920x1080 the room goes to the tiles" (in the gateway's own page, banners included; the gateway's own left nav is not counted: on 2027 its menu scrolls at 640 px) | connection-browser, real2027 |
 | Manage Groups: create (button, Enter), rename, delete, kept after reload | Connection Browser | `tests/connection-browser.test.js` "Live View: Manage Groups creates (button and Enter), renames and deletes a group" | connection-browser, real2027 |
 | Diagnostics: log lines, Refresh (also while paused: one fetch, stays paused), Pause/Resume, Auto-scroll | Connection Browser | `tests/connection-browser.test.js` "Diagnostics: the administrator sees this module's log; Refresh, pause and auto-scroll work"; `web-ui/src/components/DiagnosticsView.test.tsx` "Refresh while paused ..." | connection-browser, real2027 |
-| Diagnostics log: a burst of more than one page between refreshes shown whole; the log starting again (ids from 1) picked up | Connection Browser, HTTP API | `GatewayLogHandlerTest` (the route on a real SQLite file: oldest first above `after`, paging while `hasMore`, `newestId`); `DiagnosticsView.test.tsx` "a burst ...", "after the gateway's log starts again ..." | JUnit, Vitest |
+| Diagnostics log: a burst of more than one page between refreshes shown whole; the log starting again (ids from 1) picked up | Connection Browser, HTTP API | `gateway/src/test/java/com/gaskony/camera/gateway/servlet/handlers/GatewayLogHandlerTest.java` (the route on a real SQLite file: oldest first above `after`, paging while `hasMore`, `newestId`); `web-ui/src/components/DiagnosticsView.test.tsx` "a burst ...", "after the gateway's log starts again ..." | junit, vitest |
 | Diagnostics: level filter | Connection Browser | `tests/connection-browser.test.js` "Diagnostics: the level filter shows only that level" | connection-browser, real2027 |
 | Dedicated Page | Connection Browser | `tests/connection-browser.test.js` "Dedicated Page opens the stand-alone app in a new tab" (found by its accessible name, which starts with the visible text; unit: web-ui Sidebar.test.tsx) | connection-browser, real2027 |
 | Read DeviceInfo | OPC UA | `tests/opc.test.js` "OPC UA read: DeviceInfo holds what the camera reported" | opc, real2027 |
@@ -306,6 +306,6 @@ gateway runs it.
 | refusal83 | `env -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts)-ignition2027.modl" node tests/refusal.js` |
 | refusal2027 | `env IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/refusal.js` |
 
-Counts at 4.0.0 (review 11 fix): JUnit 545 (gateway and common) plus the build's
-`testDownloadGuard`, Vitest 60 in 9 files, harness 6, real-gateway 119 across the six suites
+Counts at 4.0.0 (diagnostics log fixes): JUnit 549 (gateway and common) plus the build's
+`testDownloadGuard`, Vitest 64 in 10 files, harness 6, real-gateway 119 across the six suites
 (listeners 6, one of them the go2rtc restart check; perspective 22; connection-browser 18).
