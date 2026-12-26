@@ -65,8 +65,9 @@ function DiagnosticsView() {
 
   // -- Log fetch -----------------------------------------------------------
 
-  const fetchLogs = useCallback(async () => {
-    if (logPaused) return
+  // Pause stops the 10 s feed; Refresh (manual) still fetches the log once, and it stays paused.
+  const fetchLogs = useCallback(async (manual = false) => {
+    if (logPaused && !manual) return
     try {
       // With a cursor the route answers the oldest entries above it, oldest first. Ask again
       // while it says hasMore, up to MAX_LOG_ENTRIES a poll, so a burst between polls leaves no
@@ -129,7 +130,7 @@ function DiagnosticsView() {
   // -- Polling (Sprint 3 perf: pauses when tab hidden) ---------------------
 
   useVisibilityAwarePolling(() => fetchDiagnostics(), DIAG_POLL_MS)
-  useVisibilityAwarePolling(fetchLogs, LOG_POLL_MS)
+  useVisibilityAwarePolling(() => fetchLogs(), LOG_POLL_MS)
 
   // -- Filtered logs -------------------------------------------------------
 
@@ -166,7 +167,7 @@ function DiagnosticsView() {
       <PageHeader icon={Activity} title="Diagnostics" subtitle="Resource usage and system health">
         <button
           className="diagnostics-refresh-btn"
-          onClick={() => { fetchDiagnostics(true); fetchLogs() }}
+          onClick={() => { fetchDiagnostics(true); fetchLogs(true) }}
           disabled={refreshing}
           title="Refresh"
         >

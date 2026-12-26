@@ -93,6 +93,21 @@ describe('DiagnosticsView log panel', () => {
     gatewayLog.push({ ...entry(4, 'WARN'), message: 'new WARN line 4' })
     fireEvent.click(screen.getByTitle('Refresh'))
     await waitFor(() => expect(msgs()).toEqual(['new INFO line 1', 'new ERROR line 2', 'new INFO line 3', 'new WARN line 4']))
-    expect(logCalls().at(-1)).toContain('after=3')
+    expect(logCalls()[logCalls().length - 1]).toContain('after=3')
+  })
+
+  it('Refresh while paused fetches the log once and stays paused', async () => {
+    render(<DiagnosticsView />)
+    await waitFor(() => expect(rows()).toHaveLength(6))
+    fireEvent.click(screen.getByTitle('Pause live logs'))
+    await screen.findByTitle('Resume live logs')
+    gatewayLog.push(entry(7, 'ERROR'))
+    const before = logCalls().length
+    fireEvent.click(screen.getByTitle('Refresh'))
+    await waitFor(() => expect(rows()).toHaveLength(7))
+    expect(logCalls()).toHaveLength(before + 1)
+    expect(logCalls()[logCalls().length - 1]).toContain('after=6')
+    expect(screen.getByTitle('Resume live logs')).toBeTruthy()
+    expect(screen.getByText('Paused')).toBeTruthy()
   })
 })
