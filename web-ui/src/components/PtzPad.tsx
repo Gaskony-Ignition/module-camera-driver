@@ -17,6 +17,15 @@ const ZOOM_SPEED = 0.5
 const REPEAT_MS = 2000
 
 /**
+ * How long a PTZ command may take before the pad gives up on it: longer than the gateway's call
+ * to a camera with the default timeout can take (10 s each for the connection, the connect and
+ * the response). The default 5 s gave up on a slow camera's move while the gateway was still
+ * sending it, reported it failed, and sent the next command. The gateway also takes a camera's
+ * commands one at a time, in order, so a camera with a longer timeout still gets them in order.
+ */
+const PTZ_TIMEOUT_MS = 40_000
+
+/**
  * Compact PTZ (pan/tilt/zoom) overlay for the gateway Cameras view.
  *
  * Press-and-hold: pressing a directional/zoom button sends a continuous move and repeats it
@@ -26,6 +35,8 @@ const REPEAT_MS = 2000
  */
 function PtzPad({ deviceName }: PtzPadProps) {
   const held = useRef<number | null>(null)
+  // The button whose hold it is (its pan, tilt, zoom): only that button's release ends it.
+  const holder = useRef<string | null>(null)
   const lastToast = useRef(0)
 
   const report = useCallback((message: string) => {
@@ -59,7 +70,7 @@ function PtzPad({ deviceName }: PtzPadProps) {
       if (sent.current !== mine) return
       const headers = await gatewayWriteHeaders()
       if (sent.current !== mine) return
-      const response = await apiFetch(url, { method: 'POST', headers })
+      const response = await apiFetch(url, { method: 'POST', headers, timeout: PTZ_TIMEOUT_MS })
       if (response.status === 403) {
         resetCsrfToken()
         if (retry) {
@@ -81,6 +92,7 @@ function PtzPad({ deviceName }: PtzPadProps) {
       window.clearInterval(held.current)
       held.current = null
     }
+    holder.current = null
   }, [])
 
   const move = useCallback((pan: number, tilt: number, zoom: number) => {
@@ -88,6 +100,7 @@ function PtzPad({ deviceName }: PtzPadProps) {
     const url = API_ENDPOINTS.ptzMove(deviceName, pan, tilt, zoom)
     post(url, true)
     held.current = window.setInterval(() => post(url, true), REPEAT_MS)
+    holder.current = `${pan},${tilt},${zoom}`
   }, [deviceName, post, clearHold])
 
   const stop = useCallback(() => {
@@ -95,16 +108,21 @@ function PtzPad({ deviceName }: PtzPadProps) {
     post(API_ENDPOINTS.ptzStop(deviceName), false)
   }, [deviceName, post, clearHold])
 
-  // A hold ends when it is released, and also when the button loses focus (Tab, a click
-  // elsewhere: the keyup then goes to another element), the window does (Alt-Tab), or the touch
-  // is cancelled (a scroll gesture, a system dialog); otherwise the 2 s repeat ran on and the
-  // camera kept moving.
-  const endHold = useCallback(() => {
-    if (held.current !== null) stop()
+  // A hold ends when its button is released, and also when that button loses focus (Tab, a
+  // click elsewhere: the keyup then goes to another element) or its touch is cancelled (a scroll
+  // gesture, a system dialog); otherwise the 2 s repeat ran on and the camera kept moving. Only
+  // the holding button's: with Pan right held and Tilt up touched by a second finger (Tilt up
+  // then holds), lifting the first finger must not stop the camera under the second. The window
+  // losing focus (Alt-Tab) ends any hold.
+  const endHold = useCallback((button?: string) => {
+    if (held.current === null) return
+    if (button !== undefined && button !== holder.current) return
+    stop()
   }, [stop])
   useEffect(() => {
-    window.addEventListener('blur', endHold)
-    return () => window.removeEventListener('blur', endHold)
+    const onWindowBlur = () => endHold()
+    window.addEventListener('blur', onWindowBlur)
+    return () => window.removeEventListener('blur', onWindowBlur)
   }, [endHold])
 
   // When the pad goes (stream closed, camera switched, view changed) while the camera may be
@@ -122,37 +140,41 @@ function PtzPad({ deviceName }: PtzPadProps) {
       move(pan, tilt, zoom)
     }, [move])
 
-  const release = useCallback((e: React.MouseEvent | React.TouchEvent) => {
+  // Leaving a button that was never pressed, or that is not the one holding, is not a release.
+  const release = useCallback((button: string) => (e: React.MouseEvent | React.TouchEvent) => {
     e.preventDefault()
-    // Leaving a button that was never pressed is not a release.
-    endHold()
+    endHold(button)
   }, [endHold])
 
   // Enter/Space mirror the mouse/touch hold: a native <button> is already in
   // the Tab order, but with only onMouseDown/onMouseUp bound, Enter/Space did
   // nothing at all (2.1.1) -- these press-and-hold buttons need their own
   // key handlers rather than a plain onClick.
-  const holdProps = (pan: number, tilt: number, zoom: number) => ({
-    onMouseDown: press(pan, tilt, zoom),
-    onMouseUp: release,
-    onMouseLeave: release,
-    onTouchStart: press(pan, tilt, zoom),
-    onTouchEnd: release,
-    onTouchCancel: release,
-    onBlur: endHold,
-    onKeyDown: (e: React.KeyboardEvent) => {
-      if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
-        e.preventDefault()
-        move(pan, tilt, zoom)
-      }
-    },
-    onKeyUp: (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault()
-        stop()
-      }
-    },
-  })
+  const holdProps = (pan: number, tilt: number, zoom: number) => {
+    const button = `${pan},${tilt},${zoom}`
+    return {
+      onMouseDown: press(pan, tilt, zoom),
+      onMouseUp: release(button),
+      onMouseLeave: release(button),
+      onTouchStart: press(pan, tilt, zoom),
+      onTouchEnd: release(button),
+      onTouchCancel: release(button),
+      onBlur: () => endHold(button),
+      onKeyDown: (e: React.KeyboardEvent) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+          e.preventDefault()
+          move(pan, tilt, zoom)
+        }
+      },
+      onKeyUp: (e: React.KeyboardEvent) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          endHold(button)
+        }
+      },
+    }
+  }
+
 
   return (
     <div className="ptz-pad" role="group" aria-label={`PTZ controls for ${deviceName}`}>
