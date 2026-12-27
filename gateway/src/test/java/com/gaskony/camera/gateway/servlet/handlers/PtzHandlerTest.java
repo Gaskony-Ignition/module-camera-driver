@@ -19,13 +19,23 @@ import org.mockito.quality.Strictness;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -235,5 +245,92 @@ class PtzHandlerTest {
             .contains("\"tilt\":-0.5")
             .contains("\"zoom\":0.75")
             .contains("\"moveStatus\":\"MOVING\"");
+    }
+
+    // ---- one PTZ command at a time per camera ------------------------------
+
+    /**
+     * A Stop that arrives while the camera is still answering a move (a slow camera; the browser
+     * may have given up on the move after its own timeout) reaches the camera only after the move
+     * has been answered. Without this the two SOAP calls ran side by side, the camera could take
+     * Stop then ContinuousMove, and it then moved until the move's own timeout.
+     */
+    @Test
+    void stop_DuringASlowMove_ReachesTheCameraOnlyAfterTheMove() throws Exception {
+        List<String> camera = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch moveAtCamera = new CountDownLatch(1);
+        CountDownLatch cameraAnswers = new CountDownLatch(1);
+        doAnswer(inv -> {
+            camera.add("move:start");
+            moveAtCamera.countDown();
+            cameraAnswers.await(10, TimeUnit.SECONDS);
+            camera.add("move:end");
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        doAnswer(inv -> camera.add("stop")).when(onvifClient).ptzStop(anyString());
+
+        ExecutorService gatewayThreads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> move = gatewayThreads.submit(() -> { handler.handleMove(requestContext, response); return null; });
+            assertThat(moveAtCamera.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> stop = gatewayThreads.submit(() -> { handler.handleStop(requestContext, response); return null; });
+            // The Stop's request is in; it waits while the camera is still answering the move.
+            Thread.sleep(300);
+            assertThat(camera).containsExactly("move:start");
+            assertThat(stop.isDone()).isFalse();
+            cameraAnswers.countDown();
+            move.get(5, TimeUnit.SECONDS);
+            stop.get(5, TimeUnit.SECONDS);
+            assertThat(camera).containsExactly("move:start", "move:end", "stop");
+        } finally {
+            cameraAnswers.countDown();
+            gatewayThreads.shutdownNow();
+        }
+    }
+
+    /** The order is per camera: a slow move on one camera does not hold another camera's Stop. */
+    @Test
+    void stop_OnAnotherCamera_IsNotHeldByASlowMove() throws Exception {
+        String other = "BackPTZ";
+        RequestContext otherContext = mock(RequestContext.class);
+        HttpServletRequest otherRequest = mock(HttpServletRequest.class);
+        CameraDevice otherDevice = mock(CameraDevice.class);
+        ONVIFClient otherClient = mock(ONVIFClient.class);
+        when(otherContext.getRequest()).thenReturn(otherRequest);
+        when(otherContext.getParameter("device")).thenReturn(other);
+        when(otherRequest.getRemoteAddr()).thenReturn("10.9.8.6");
+        String token = com.gaskony.camera.gateway.auth.SessionTokenStore.mint(this, java.util.Set.of(other), true, () -> true);
+        when(otherRequest.getHeader("X-Camera-Token")).thenReturn(token);
+        when(otherRequest.getScheme()).thenReturn("http");
+        when(otherRequest.getServerName()).thenReturn("gw.example");
+        when(otherRequest.getServerPort()).thenReturn(8088);
+        when(cameraExtensionPoint.getDevice(other)).thenReturn(otherDevice);
+        when(otherDevice.hasPTZ()).thenReturn(true);
+        when(otherDevice.getClient()).thenReturn(otherClient);
+        when(otherDevice.getDefaultProfileToken()).thenReturn(PROFILE);
+        HttpServletResponse otherResponse = mock(HttpServletResponse.class);
+        when(otherResponse.getWriter()).thenReturn(new PrintWriter(new StringWriter()));
+
+        CountDownLatch moveAtCamera = new CountDownLatch(1);
+        CountDownLatch cameraAnswers = new CountDownLatch(1);
+        doAnswer(inv -> {
+            moveAtCamera.countDown();
+            cameraAnswers.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+
+        ExecutorService gatewayThreads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> move = gatewayThreads.submit(() -> { handler.handleMove(requestContext, response); return null; });
+            assertThat(moveAtCamera.await(5, TimeUnit.SECONDS)).isTrue();
+            gatewayThreads.submit(() -> { handler.handleStop(otherContext, otherResponse); return null; }).get(5, TimeUnit.SECONDS);
+            verify(otherClient).ptzStop(PROFILE);
+            assertThat(move.isDone()).isFalse();
+            cameraAnswers.countDown();
+            move.get(5, TimeUnit.SECONDS);
+        } finally {
+            cameraAnswers.countDown();
+            gatewayThreads.shutdownNow();
+        }
     }
 }

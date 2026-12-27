@@ -14,11 +14,30 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+
 /**
  * Handles PTZ (Pan-Tilt-Zoom) control requests for cameras with ONVIF PTZ capability.
  * Routes: /ptz/move, /ptz/stop, /ptz/status
  */
 public class PtzHandler extends BaseHandler {
+    /**
+     * One PTZ command at a time per camera (its ONVIF client), first come first served. The
+     * gateway handles each request on its own thread with its own SOAP call to the camera, so
+     * without this a Stop that arrives while a slow camera is still answering a move could reach
+     * the camera first, and the camera would then move until the move's own timeout. Callers
+     * (two browser tabs, a Perspective component and the Connection Browser) are ordered too.
+     * Weak keys: a device restarted with a new client leaves no entry behind.
+     */
+    private static final Map<Object, ReentrantLock> PTZ_ORDER = Collections.synchronizedMap(new WeakHashMap<>());
+
+    static ReentrantLock ptzOrder(Object client) {
+        return PTZ_ORDER.computeIfAbsent(client, c -> new ReentrantLock(true));
+    }
+
     public PtzHandler(GatewayContext context,
                       CameraExtensionPoint cameraExtensionPoint,
                       Go2RtcManager go2RtcManager,
@@ -53,6 +72,8 @@ public class PtzHandler extends BaseHandler {
             return null;
         }
 
+        ReentrantLock order = ptzOrder(device.getClient());
+        order.lock();
         try {
             device.getClient().continuousMove(profileToken, pan, tilt, zoom);
             response.setContentType("application/json");
@@ -60,6 +81,8 @@ public class PtzHandler extends BaseHandler {
         } catch (Exception e) {
             logger.error("PTZ move failed for device {}: {}", requestContext.getParameter("device"), e.getMessage());
             response.sendError(500, "PTZ move failed: " + e.getMessage());
+        } finally {
+            order.unlock();
         }
         return null;
     }
@@ -83,6 +106,8 @@ public class PtzHandler extends BaseHandler {
             return null;
         }
 
+        ReentrantLock order = ptzOrder(device.getClient());
+        order.lock();
         try {
             device.getClient().ptzStop(profileToken);
             response.setContentType("application/json");
@@ -90,6 +115,8 @@ public class PtzHandler extends BaseHandler {
         } catch (Exception e) {
             logger.error("PTZ stop failed for device {}: {}", requestContext.getParameter("device"), e.getMessage());
             response.sendError(500, "PTZ stop failed: " + e.getMessage());
+        } finally {
+            order.unlock();
         }
         return null;
     }
