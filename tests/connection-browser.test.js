@@ -289,6 +289,69 @@ test('Cameras: a short PTZ tap on a slow camera: the camera takes the move, then
   await closePad(inline);
 });
 
+// The gateway's order, without the pad: a slow move (the camera answers 7 s after it arrives),
+// two more moves sent while it is being answered (a held button repeating, a second tab), then a
+// Stop, each straight to the route. The camera takes the slow move, then the Stop: the two moves
+// still waiting are dropped (answered superseded), the Stop waits only for the move the camera is
+// answering, and the camera is left stopped. Without the order the Stop reached the camera while
+// the move was still being answered, and the camera then moved; without dropping the waiting moves
+// the Stop came after each of them.
+test('PTZ route: moves queued behind a slow one are dropped, the Stop is the next command at the camera, and the camera is left stopped', async () => {
+  await t.camReset();
+  await t.camConfig(undefined, { moveDelay: 7 });
+  try {
+    const headers = { 'X-CSRF-Token': (await t.api(admin.ctx, 'GET', '/data/app/session')).json.csrfToken };
+    const move = () => t.api(admin.ctx, 'POST', `${D}/ptz/move?device=${PTZ}&pan=0.5&tilt=0&zoom=0`, { headers });
+    const first = move();
+    await t.until(async () => (await ptzOps()).includes('ContinuousMove'), 10000, 'the slow move at the camera');
+    const atCamera = Date.now();
+    const queued = [move(), move()];
+    await t.sleep(300);
+    const stop = await t.api(admin.ctx, 'POST', `${D}/ptz/stop?device=${PTZ}`, { headers });
+    const stopAnswered = Date.now() - atCamera;
+    assert.strictEqual(stop.status, 200, `the Stop answered ${stop.status}: ${stop.text}`);
+    assert.strictEqual((await first).status, 200);
+    for (const q of await Promise.all(queued)) {
+      assert.strictEqual(q.status, 200);
+      assert.strictEqual(q.json && q.json.superseded, true, `a queued move was not dropped: ${q.text}`);
+    }
+    assert.ok(stopAnswered < 10000, `the Stop waited ${stopAnswered} ms: behind more than the move being answered`);
+    // Past the slow move taking effect.
+    await t.sleep(Math.max(0, atCamera + 8000 - Date.now()));
+    const log = await t.camLog();
+    assert.deepStrictEqual(log.log.map((e) => e.op).filter((op) => op === 'ContinuousMove' || op === 'Stop'), ['ContinuousMove', 'Stop']);
+    assert.strictEqual(log.moving, false, 'the camera is still moving: the Stop reached it before the slow move took effect');
+  } finally {
+    await t.camConfig(undefined, { moveDelay: 0 });
+  }
+});
+
+// Two fingers on the pad (touch events on two buttons): Pan right held, Tilt up touched, then the
+// first finger lifted. Tilt up's hold runs on (its 2 s repeat reaches the camera, no Stop); lifting
+// the second finger stops the camera.
+test('Cameras: two fingers on the PTZ pad: lifting the first leaves the second holding; lifting the second stops the camera', async () => {
+  const inline = await openPad();
+  const right = page.getByRole('button', { name: 'Pan right' });
+  const up = page.getByRole('button', { name: 'Tilt up' });
+  await right.dispatchEvent('touchstart');
+  await t.until(async () => (await ptzOps()).includes('ContinuousMove'), 10000, 'Pan right at the camera');
+  await up.dispatchEvent('touchstart');
+  await t.until(async () => (await t.camLog()).tilt > 0, 10000, 'Tilt up at the camera');
+  await right.dispatchEvent('touchend');
+  const tiltThen = (await t.camLog()).tilt;
+  // Longer than one 2 s repeat: Tilt up's hold still repeats, and nothing stopped the camera.
+  await t.sleep(2600);
+  const held = await t.camLog();
+  assert.ok(!(await ptzOps()).includes('Stop'), `lifting the first finger sent a Stop: ${(await ptzOps()).join(', ')}`);
+  assert.ok(held.tilt > tiltThen, 'Tilt up stopped repeating when the first finger lifted');
+  await up.dispatchEvent('touchend');
+  await t.until(async () => (await ptzOps()).includes('Stop'), 10000, 'Stop when the second finger lifted');
+  await t.sleep(2600);
+  const ops = await ptzOps();
+  assert.strictEqual(ops[ops.length - 1], 'Stop', `a move reached the camera after its Stop: ${ops.join(', ')}`);
+  await closePad(inline);
+});
+
 test('Inline stream: Copy gateway URL and Copy direct URI copy the URLs shown, without credentials', async () => {
   await view('Cameras');
   await card(PTZ).getByRole('button', { name: /^Stream$/ }).first().click();

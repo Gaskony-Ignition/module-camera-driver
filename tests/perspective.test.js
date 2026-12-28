@@ -293,6 +293,82 @@ test('PTZ pad: holding Pan right moves the camera, releasing stops it', async ()
   await ctx.close();
 });
 
+// The camera's PTZ commands, in the order it took them.
+const ptzOps = async () => (await t.camLog()).log.map((e) => e.op).filter((op) => op === 'ContinuousMove' || op === 'Stop');
+// Opens the viewer with its PTZ pad, the camera's log emptied.
+async function viewerPad() {
+  const opened = await open('viewer');
+  await waitOut(opened.page, 'Status', /^streaming$/, 90000);
+  const right = opened.page.getByRole('button', { name: 'Pan right' });
+  await right.waitFor({ timeout: 30000 });
+  await t.camReset();
+  return { ...opened, right };
+}
+// After the hold ended: one Stop at the camera, and no move after it for longer than two repeats.
+async function stoppedForGood(why) {
+  await t.until(async () => (await ptzOps()).includes('Stop'), 10000, why);
+  await t.sleep(4500);
+  const ops = await ptzOps();
+  assert.strictEqual(ops[ops.length - 1], 'Stop', `a move reached the camera after its Stop: ${ops.join(', ')}`);
+  assert.strictEqual(ops.filter((op) => op === 'Stop').length, 1, `one Stop: ${ops.join(', ')}`);
+}
+
+// An Enter hold whose keyup goes elsewhere: Tab with Enter still down. The viewer's pad used to
+// repeat the move every 2 s for ever (the camera never stopped).
+test('PTZ pad: a hold with Enter ends when Tab moves focus off the button: one Stop, no move after it', async () => {
+  const { page, ctx, right } = await viewerPad();
+  await right.focus();
+  await page.keyboard.down('Enter');
+  try {
+    await t.until(async () => (await ptzOps()).includes('ContinuousMove'), 10000, 'ContinuousMove');
+    await page.keyboard.press('Tab');
+    await stoppedForGood('Stop when Tab moved the focus');
+  } finally {
+    await page.keyboard.up('Enter');
+  }
+  await ctx.close();
+});
+
+// A touch hold the system cancels (a scroll gesture, a system dialog).
+test('PTZ pad: a touch hold that is cancelled ends: one Stop, no move after it', async () => {
+  const { ctx, right } = await viewerPad();
+  await right.dispatchEvent('touchstart');
+  await t.until(async () => (await ptzOps()).includes('ContinuousMove'), 10000, 'ContinuousMove');
+  await right.dispatchEvent('touchcancel');
+  await stoppedForGood('Stop on touchcancel');
+  await ctx.close();
+});
+
+// A hold on a slow camera (it answers each move 3 s after it arrives; the fixture's devices have
+// the suite's 5 s timeout). Held 6 s, the pad's 2 s repeats would queue; the Stop on release must
+// wait for no more than the move the camera is answering, and the camera is left stopped with
+// nothing reported failed. The viewer's pad used to send every repeat at once, and the Stop went
+// to the back of the queue.
+test('PTZ pad: a hold on a slow camera stops promptly on release: the Stop waits only for the move being answered', async () => {
+  const { page, ctx, right } = await viewerPad();
+  await t.camConfig(t.ENV.camIp, { moveDelay: 3 });
+  try {
+    await right.hover();
+    await page.mouse.down();
+    await t.until(async () => (await ptzOps()).includes('ContinuousMove'), 10000, 'ContinuousMove');
+    await page.waitForTimeout(6000);
+    const released = Date.now();
+    await page.mouse.up();
+    await t.until(async () => (await ptzOps()).includes('Stop'), 15000, 'Stop after release');
+    const late = Date.now() - released;
+    assert.ok(late < 4500, `the Stop reached the camera ${late} ms after release: behind more than one move`);
+    await t.sleep(4000);
+    const log = await t.camLog();
+    const ops = log.log.map((e) => e.op).filter((op) => op === 'ContinuousMove' || op === 'Stop');
+    assert.strictEqual(ops[ops.length - 1], 'Stop', `a move reached the camera after its Stop: ${ops.join(', ')}`);
+    assert.strictEqual(log.moving, false, 'the camera is still moving');
+    assert.strictEqual(await page.locator('[data-component="cam.display.camera-viewer"] [role=alert]', { hasText: 'PTZ failed' }).count(), 0, 'a PTZ failure was shown');
+  } finally {
+    await t.camConfig(t.ENV.camIp, { moveDelay: 0 });
+  }
+  await ctx.close();
+});
+
 test('PTZ pad: a move the camera refuses is shown over the picture, not swallowed', async () => {
   const { page, ctx } = await open('viewer');
   await waitOut(page, 'Status', /^streaming$/, 90000);
