@@ -78,47 +78,56 @@ public class PtzHandler extends BaseHandler {
     private static ExecutorService ptzCalls;
     /** Gives a call's turn back at TURN_HOLD_MS. */
     private static ScheduledExecutorService ptzTimers;
+    private static final Object POOLS_LOCK = new Object();
 
-    private static synchronized ExecutorService calls() {
-        if (ptzCalls == null || ptzCalls.isShutdown()) {
-            ptzCalls = Executors.newCachedThreadPool(r -> {
-                Thread t = new Thread(r, "camera-driver-ptz");
-                t.setDaemon(true);
-                return t;
-            });
+    private static ExecutorService calls() {
+        synchronized (POOLS_LOCK) {
+            if (ptzCalls == null || ptzCalls.isShutdown()) {
+                ptzCalls = Executors.newCachedThreadPool(r -> {
+                    Thread t = new Thread(r, "camera-driver-ptz");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            return ptzCalls;
         }
-        return ptzCalls;
     }
 
-    private static synchronized ScheduledExecutorService timers() {
-        if (ptzTimers == null || ptzTimers.isShutdown()) {
-            ptzTimers = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "camera-driver-ptz-turn");
-                t.setDaemon(true);
-                return t;
-            });
+    private static ScheduledExecutorService timers() {
+        synchronized (POOLS_LOCK) {
+            if (ptzTimers == null || ptzTimers.isShutdown()) {
+                ptzTimers = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "camera-driver-ptz-turn");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            return ptzTimers;
         }
-        return ptzTimers;
     }
 
     /**
      * Stops the PTZ call threads (module shutdown): a call still running is interrupted, and no
      * thread keeps the module's classloader after an upgrade. Made again if a command comes after.
      */
-    public static synchronized void shutdownCalls() {
-        if (ptzCalls != null) {
-            ptzCalls.shutdownNow();
-            ptzCalls = null;
-        }
-        if (ptzTimers != null) {
-            ptzTimers.shutdownNow();
-            ptzTimers = null;
+    public static void shutdownCalls() {
+        synchronized (POOLS_LOCK) {
+            if (ptzCalls != null) {
+                ptzCalls.shutdownNow();
+                ptzCalls = null;
+            }
+            if (ptzTimers != null) {
+                ptzTimers.shutdownNow();
+                ptzTimers = null;
+            }
         }
     }
 
     /** The pool the next call runs on (tests: that a shutdown ends it). */
-    static synchronized ExecutorService callPool() {
-        return calls();
+    static ExecutorService callPool() {
+        synchronized (POOLS_LOCK) {
+            return calls();
+        }
     }
 
     /** One PTZ call to the camera. */

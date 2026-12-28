@@ -51,24 +51,29 @@ public class ONVIFClient implements Closeable {
     static final int TOTAL_TIMEOUTS = 3;
 
     private static ScheduledExecutorService deadlines;
+    private static final Object DEADLINES_LOCK = new Object();
 
     /** The timer that aborts a request at its deadline (made again after a shutdown). */
-    private static synchronized ScheduledExecutorService deadlines() {
-        if (deadlines == null || deadlines.isShutdown()) {
-            deadlines = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "camera-driver-soap-deadline");
-                t.setDaemon(true);
-                return t;
-            });
+    private static ScheduledExecutorService deadlines() {
+        synchronized (DEADLINES_LOCK) {
+            if (deadlines == null || deadlines.isShutdown()) {
+                deadlines = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "camera-driver-soap-deadline");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            return deadlines;
         }
-        return deadlines;
     }
 
     /** Stops the deadline timer (module shutdown), so no thread keeps the module's classloader. */
-    public static synchronized void shutdownDeadlines() {
-        if (deadlines != null) {
-            deadlines.shutdownNow();
-            deadlines = null;
+    public static void shutdownDeadlines() {
+        synchronized (DEADLINES_LOCK) {
+            if (deadlines != null) {
+                deadlines.shutdownNow();
+                deadlines = null;
+            }
         }
     }
 
