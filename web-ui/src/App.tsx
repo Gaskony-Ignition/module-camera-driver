@@ -258,11 +258,17 @@ function App() {
       <div className={`app-wrapper${signedOut ? ' app-wrapper--signed-out' : ''}`}>
         {/* Not while the views are covered: it would show over the card and lead into them. */}
         {!signedOut && <a href="#main-content" className="skip-link">Skip to main content</a>}
-        {status === 'disconnected' && (
-          <div className="connection-banner" role="status" aria-live="polite">
-            Unable to connect to Camera Driver gateway. Retrying...
-          </div>
-        )}
+        {/* Mounted from the first render, empty until an outage: screen readers (NVDA, JAWS with
+            Chrome) often miss a live region that is inserted with its text already in it, and
+            announce a change in one that was already there. Unstyled while empty (no height). */}
+        <div
+          id="connection-status"
+          className={status === 'disconnected' ? 'connection-banner' : undefined}
+          role="status"
+          aria-live="polite"
+        >
+          {status === 'disconnected' ? 'Unable to connect to Camera Driver gateway. Retrying...' : ''}
+        </div>
         {signedOut && (
           <div className="auth-required-overlay auth-required-overlay--over" role="dialog" aria-modal="true" aria-label="Authentication Required">
             {authCard}

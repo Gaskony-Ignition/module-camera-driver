@@ -245,7 +245,7 @@ describe('App: a session that ends', () => {
     caller = 'default:bob'
     render(<App />)
     expect(screen.queryByTestId('diagnostics')).toBeNull()
-    expect(screen.getByRole('status').textContent).toBe('Connecting to the gateway…')
+    expect(screen.getAllByRole('status').map(s => s.textContent)).toEqual(['', 'Connecting to the gateway…'])
     await advance(0)
     expect(screen.queryByTestId('diagnostics')).toBeTruthy()
     expect(localStorage.getItem('camera-driver-grid-events')).toBeNull()
@@ -289,12 +289,33 @@ describe('App: a session that ends', () => {
     expect(screen.queryByText(/Unable to connect/)).toBeTruthy()
   })
 
+  it('the outage is announced by a live region that was there, empty, before it: the same element gets the text, and it is the only status with it', async () => {
+    render(<App />)
+    await advance(0)
+    const region = document.getElementById('connection-status')
+    expect(region?.getAttribute('role')).toBe('status')
+    expect(region?.getAttribute('aria-live')).toBe('polite')
+    expect(region?.textContent).toBe('')
+    healthStatus = 'network-error'
+    // Failures at 5 s, 15 s and 35 s: the third is the outage.
+    await advance(35_000)
+    expect(document.getElementById('connection-status')).toBe(region)
+    expect(region?.textContent).toBe('Unable to connect to Camera Driver gateway. Retrying...')
+    expect(screen.getAllByRole('status').filter(s => /Unable to connect/.test(s.textContent ?? ''))).toEqual([region])
+    // Back: the region stays, empty again.
+    healthStatus = 200
+    await advance(30_000)
+    expect(document.getElementById('connection-status')).toBe(region)
+    expect(region?.textContent).toBe('')
+  })
+
   it('held through an outage: the place of the view says what the banner says, not "Connecting"', async () => {
     localStorage.setItem('camera-driver-caller', callerTag('default:alice'))
     healthStatus = 'network-error'
     render(<App />)
     await advance(0)
-    expect(screen.getByRole('status').textContent).toBe('Connecting to the gateway…')
+    // The banner's region (empty until the outage) and the held text.
+    expect(screen.getAllByRole('status').map(s => s.textContent)).toEqual(['', 'Connecting to the gateway…'])
     // Failures at 0 s, 10 s and 30 s: the third shows the banner.
     await advance(35_000)
     expect(screen.queryByText(/Unable to connect to Camera Driver gateway/)).toBeTruthy()
