@@ -11,6 +11,7 @@ import { StreamMode, StreamStatus, ActiveTransport } from '../types';
 import { CAMERA_THEME } from '../theme';
 import { API } from '../../api/paths';
 import { CameraAuthDelegate, TokenHolder, cameraAuthHeaders, delegateOf, holderOf, useCameraToken } from '../cameraAuth';
+import { usePtzHold } from '../../hooks/usePtzHold';
 import { CameraStreamEngine } from '../../utils/CameraStreamEngine';
 import { ErrorEpisode } from '../errorEpisode';
 
@@ -206,78 +207,26 @@ const ptzStyles = {
     },
 };
 
-/** How often a held PTZ button repeats its move; the camera stops by itself after 5 s. */
-const PTZ_REPEAT_MS = 2000;
-
-function PtzControls({ deviceName, holder, onError }: {
+/**
+ * The viewer's PTZ pad. The hold, the order of commands and the Stop on unmount are usePtzHold's,
+ * shared with the Connection Browser's PtzPad: one command at a time with a timeout above the
+ * gateway's bound; a hold ended only by its own button's release, blur or touchcancel, or by the
+ * window losing focus; a Stop when the pad goes during a hold. Requests carry the component's
+ * camera token. A failed command is shown, not swallowed: a PTZ pad that silently does nothing is
+ * the worst outcome for an operator.
+ */
+export function PtzControls({ deviceName, holder, onError }: {
     deviceName: string;
     holder: TokenHolder;
     onError: (message: string) => void;
 }) {
-    const held = useRef<number | null>(null);
-
-    // A failed command is shown, not swallowed: a PTZ pad that silently does nothing is the
-    // worst outcome for an operator.
-    const send = (url: string) => {
-        fetch(url, { method: 'POST', credentials: 'include', headers: cameraAuthHeaders(holder.get()) })
-            .then(async (r) => {
-                if (!r.ok) {
-                    const text = (await r.text().catch(() => '')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-                    onError(`PTZ failed (HTTP ${r.status})${text ? ': ' + text.slice(0, 160) : ''}`);
-                }
-            })
-            .catch((e: unknown) => onError(`PTZ failed: ${e instanceof Error ? e.message : String(e)}`));
-    };
-
-    const release = () => {
-        if (held.current !== null) {
-            window.clearInterval(held.current);
-            held.current = null;
-        }
-    };
-    useEffect(() => release, []);
-
-    const sendMove = (pan: number, tilt: number, zoom: number) => {
-        release();
-        send(API.ptzMove(deviceName, pan, tilt, zoom));
-        held.current = window.setInterval(() => send(API.ptzMove(deviceName, pan, tilt, zoom)), PTZ_REPEAT_MS);
-    };
-
-    const sendStop = () => {
-        release();
-        send(API.ptzStop(deviceName));
-    };
-
-    const onStart = (pan: number, tilt: number, zoom: number) => (e: React.MouseEvent | React.TouchEvent) => {
-        e.preventDefault();
-        sendMove(pan, tilt, zoom);
-    };
-
-    const onEnd = (e: React.MouseEvent | React.TouchEvent) => {
-        e.preventDefault();
-        if (held.current !== null) sendStop();
-    };
-
-    // Enter/Space mirror the mouse/touch hold -- with only onMouseDown/onMouseUp
-    // bound, a Tab-reachable button did nothing on Enter/Space (2.1.1).
-    const btnProps = (pan: number, tilt: number, zoom: number) => ({
-        onMouseDown: onStart(pan, tilt, zoom),
-        onMouseUp: onEnd,
-        onMouseLeave: onEnd,
-        onTouchStart: onStart(pan, tilt, zoom),
-        onTouchEnd: onEnd,
-        onKeyDown: (e: React.KeyboardEvent) => {
-            if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
-                e.preventDefault();
-                sendMove(pan, tilt, zoom);
-            }
-        },
-        onKeyUp: (e: React.KeyboardEvent) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                sendStop();
-            }
-        },
+    const { holdProps: btnProps, stop: sendStop } = usePtzHold({
+        moveUrl: (pan, tilt, zoom) => API.ptzMove(deviceName, pan, tilt, zoom),
+        stopUrl: () => API.ptzStop(deviceName),
+        headers: () => cameraAuthHeaders(holder.get()) ?? {},
+        credentials: 'include',
+        report: onError,
+        failed: 'PTZ failed',
     });
 
     const empty = { width: 32, height: 32 };
