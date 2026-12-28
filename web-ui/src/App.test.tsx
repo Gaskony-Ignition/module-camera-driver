@@ -296,17 +296,21 @@ describe('App: a session that ends', () => {
     expect(region?.getAttribute('role')).toBe('status')
     expect(region?.getAttribute('aria-live')).toBe('polite')
     expect(region?.textContent).toBe('')
+    // Unstyled while connected (the banner's style would show an empty bar).
+    expect(region?.classList.contains('connection-banner')).toBe(false)
     healthStatus = 'network-error'
     // Failures at 5 s, 15 s and 35 s: the third is the outage.
     await advance(35_000)
     expect(document.getElementById('connection-status')).toBe(region)
     expect(region?.textContent).toBe('Unable to connect to Camera Driver gateway. Retrying...')
+    expect(region?.classList.contains('connection-banner')).toBe(true)
     expect(screen.getAllByRole('status').filter(s => /Unable to connect/.test(s.textContent ?? ''))).toEqual([region])
     // Back: the region stays, empty again.
     healthStatus = 200
     await advance(30_000)
     expect(document.getElementById('connection-status')).toBe(region)
     expect(region?.textContent).toBe('')
+    expect(region?.classList.contains('connection-banner')).toBe(false)
   })
 
   it('held through an outage: the place of the view says what the banner says, not "Connecting"', async () => {
