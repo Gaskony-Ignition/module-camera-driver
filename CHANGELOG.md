@@ -147,14 +147,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   start again after), the skip link is hidden and "Log In to Gateway" has the focus. A different
   user gets new views, and Live View's groups and event log kept in the browser are cleared (the
   grid size is kept): whether they sign in in another tab while the page is open, or load the page
-  afresh after signing in. The browser remembers whose data it holds, as a SHA-256 of the user, not
-  the user's name or id. A page loaded with someone's data stored shows "Connecting…" in place of
-  the view until the gateway says who this is, so the last user's Live View never shows. A page
-  still open for the last user stops writing Live View's data as soon as another tab records a
-  different user, and checks who is signed in at once. The open page also checks as soon as it is
-  back in front, not only at its next 5 s check; a late answer to an older check is ignored.
-  Returning to the tab during an outage neither hastens nor holds back the "Unable to connect"
-  banner. `/health` names its caller (identity provider and user id; empty for an API token or a
+  afresh after signing in. The browser remembers whose data it holds as a SHA-256 of the user, so
+  the user is not kept in plain text (an unsalted hash: someone who can guess the user can still
+  confirm it). A page loaded with someone's data stored shows a "Connecting to the gateway…" (or,
+  during an outage, "Unable to connect") message in place of the view until the gateway says who
+  this is, so the last user's Live View is not shown. A page still open for the last user stops
+  writing Live View's data as soon as another tab records a different user, never records its own
+  user back over that record (even from a late answer), and checks who is signed in at once. The
+  open page also checks as soon as it is back in front, not only at its next 5 s check; a late
+  answer to an older check is ignored. Returning to the tab, or another tab's change, during an
+  outage neither hastens nor holds back the "Unable to connect" banner. `/health` names its caller (identity provider and user id; empty for an API token or a
   security zone) for that.
 
 - go2rtc is never given up on. After five quick failures in a row the module stopped restarting
