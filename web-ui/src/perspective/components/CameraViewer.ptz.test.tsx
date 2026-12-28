@@ -186,4 +186,26 @@ describe('Perspective PTZ pad', () => {
     expect(calls).toHaveLength(3)
     holder.set({ token: 'cam-token', error: null })
   })
+
+  it('a new camera while the held camera\'s move is still unanswered: the Stop waits for that answer and still carries the held camera\'s token', async () => {
+    const move = deferred()
+    answers.move = [move.promise]
+    const view = render(<PtzControls deviceName="CamA" holder={holder} onError={(m) => errors.push(m)} />)
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Pan right' }))
+    await advance(0)
+    view.rerender(<PtzControls deviceName="CamB" holder={holder} onError={(m) => errors.push(m)} />)
+    // The gateway revokes CamA's token and gives one for CamB only, before the move is answered.
+    holder.set({ token: 'cam-b-token', error: null })
+    await advance(500)
+    expect(order()).toEqual(['move'])
+    move.resolve(200)
+    await advance(0)
+    const calls = vi.mocked(apiFetch).mock.calls
+    expect(calls.map(([u]) => String(u).replace(/\?.*device=(\w+).*/, ' $1'))).toEqual([
+      '/data/camera-driver/ptz/move CamA', '/data/camera-driver/ptz/stop CamA',
+    ])
+    expect(calls[1][1]?.headers).toEqual({ 'X-Camera-Token': 'cam-token' })
+    view.unmount()
+    holder.set({ token: 'cam-token', error: null })
+  })
 })

@@ -25,9 +25,10 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -50,31 +51,62 @@ public class ONVIFClient implements Closeable {
      */
     static final int TOTAL_TIMEOUTS = 3;
 
-    private static ScheduledExecutorService deadlines;
+    private static ScheduledThreadPoolExecutor deadlines;
+    /** Set by shutdownDeadlines(), cleared by startDeadlines(): no timer is made while it is set. */
+    private static boolean deadlinesStopped;
     private static final Object DEADLINES_LOCK = new Object();
 
-    /** The timer that aborts a request at its deadline (made again after a shutdown). */
+    /**
+     * The timer that aborts a request at its deadline, or null once the module is shutting down
+     * (not made again then: its thread would keep the old module's classloader after an upgrade).
+     * A cancelled abort is removed at once, so it no longer holds its request (and the request's
+     * WS-UsernameToken digest).
+     */
     private static ScheduledExecutorService deadlines() {
         synchronized (DEADLINES_LOCK) {
+            if (deadlinesStopped) {
+                return null;
+            }
             if (deadlines == null || deadlines.isShutdown()) {
-                deadlines = Executors.newSingleThreadScheduledExecutor(r -> {
+                deadlines = new ScheduledThreadPoolExecutor(1, r -> {
                     Thread t = new Thread(r, "camera-driver-soap-deadline");
                     t.setDaemon(true);
                     return t;
                 });
+                deadlines.setRemoveOnCancelPolicy(true);
             }
             return deadlines;
         }
     }
 
-    /** Stops the deadline timer (module shutdown), so no thread keeps the module's classloader. */
+    /** Stops the deadline timer (module shutdown); SOAP requests fail until startDeadlines(). */
     public static void shutdownDeadlines() {
         synchronized (DEADLINES_LOCK) {
+            deadlinesStopped = true;
             if (deadlines != null) {
                 deadlines.shutdownNow();
                 deadlines = null;
             }
         }
+    }
+
+    /** Aborts still queued (tests: that a request's abort goes once the request has ended). */
+    static int pendingAborts() {
+        synchronized (DEADLINES_LOCK) {
+            return deadlines == null ? 0 : deadlines.getQueue().size();
+        }
+    }
+
+    /** Lets SOAP requests have their deadline timer again (module startup). */
+    public static void startDeadlines() {
+        synchronized (DEADLINES_LOCK) {
+            deadlinesStopped = false;
+        }
+    }
+
+    /** How long a SOAP request may take in all before it is given up (TOTAL_TIMEOUTS device timeouts). */
+    public long totalDeadlineMs() {
+        return (long) TOTAL_TIMEOUTS * timeout;
     }
 
     private final String deviceUrl;
@@ -440,7 +472,16 @@ public class ONVIFClient implements Closeable {
                 throw new IOException("No answer from the camera within " + (totalMs / 1000) + " s: " + currentUrl);
             }
             // Aborts the request (connect, send, or a body still arriving) at the deadline.
-            ScheduledFuture<?> abort = deadlines().schedule(post::cancel, remainingMs, TimeUnit.MILLISECONDS);
+            ScheduledExecutorService timer = deadlines();
+            if (timer == null) {
+                throw new IOException("SOAP request refused: the module is shutting down");
+            }
+            ScheduledFuture<?> abort;
+            try {
+                abort = timer.schedule(post::cancel, remainingMs, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException e) {
+                throw new IOException("SOAP request refused: the module is shutting down", e);
+            }
             try (ClassicHttpResponse response = httpClient.execute(post)) {
                 int statusCode = response.getCode();
 

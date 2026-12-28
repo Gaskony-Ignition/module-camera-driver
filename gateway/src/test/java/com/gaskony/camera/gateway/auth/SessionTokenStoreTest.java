@@ -101,4 +101,33 @@ class SessionTokenStoreTest {
         }
         assertThat(SessionTokenStore.capWarningsLogged()).isEqualTo(2);
     }
+
+    /**
+     * A PTZ token its component has given up (a new camera, or the component gone) keeps, for a
+     * short while, only the right to stop its cameras: a Stop its pad still has queued reaches the
+     * camera it leaves. It no longer views or moves, nor stops another camera; a view-only token is
+     * gone at once; and the stop right ends with its grace.
+     */
+    @Test
+    void revokeOwner_LeavesAPtzTokenOnlyAStopOnItsCamerasForAWhile() throws Exception {
+        Object owner = new Object();
+        String ptz = SessionTokenStore.mint(owner, Set.of("A"), true, () -> true);
+        String view = SessionTokenStore.mint(owner, Set.of("A"), false, () -> true);
+        assertThat(SessionTokenStore.allows(with(ptz), "A", SessionTokenStore.Scope.STOP)).isTrue();
+        assertThat(SessionTokenStore.allows(with(view), "A", SessionTokenStore.Scope.STOP)).isFalse();
+
+        SessionTokenStore.revokeOwner(owner);
+
+        assertThat(SessionTokenStore.allows(with(ptz), "A", SessionTokenStore.Scope.STOP)).isTrue();
+        assertThat(SessionTokenStore.allows(with(ptz), "A", SessionTokenStore.Scope.PTZ)).isFalse();
+        assertThat(SessionTokenStore.allows(with(ptz), "A", SessionTokenStore.Scope.VIEW)).isFalse();
+        assertThat(SessionTokenStore.allows(with(ptz), "B", SessionTokenStore.Scope.STOP)).isFalse();
+        assertThat(SessionTokenStore.allows(with(view), "A", SessionTokenStore.Scope.VIEW)).isFalse();
+
+        String brief = SessionTokenStore.mint(owner, Set.of("A"), true, () -> true);
+        SessionTokenStore.revokeOwner(owner, 50);
+        assertThat(SessionTokenStore.allows(with(brief), "A", SessionTokenStore.Scope.STOP)).isTrue();
+        Thread.sleep(120);
+        assertThat(SessionTokenStore.allows(with(brief), "A", SessionTokenStore.Scope.STOP)).isFalse();
+    }
 }

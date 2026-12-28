@@ -207,13 +207,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waits at most 15 s for the camera's turn (then 503, the camera busy) and its request at most
   15 s for the camera's answer (then 504; the command still goes, and keeps the turn until the
   camera answers or its own timeout ends it), so a hung camera holds no request threads. A
-  call that has still not ended after 60 s gives the turn back and is cancelled. A camera that
+  call keeps the turn until the camera's request has been given up (three device timeouts, see
+  ONVIF below) and a few seconds more, 60 s at the least; then the turn passes to the next command,
+  with nothing of the old one still at the camera. A camera that
   takes longer than the device's timeout to answer a move can still carry it out after a later
   Stop: the gateway has given up on it by then.
 - ONVIF: a SOAP request is given up after three device timeouts in all, every redirect hop and
   the answer's body included (the request is aborted). The timeouts were per read only, so a
   camera that trickled its answer kept the request, and a PTZ command its camera's turn, for
-  ever. The module's PTZ and SOAP timer threads now stop when the module does.
+  ever. The module's PTZ and SOAP timer threads now stop when the module does, and are not made
+  again until it starts (a request then fails as an I/O error).
+- Perspective PTZ: a viewer's PTZ token that its component gives up (another camera, or the
+  component gone) may still stop its camera for 60 s, and do nothing else. The pad's Stop for the
+  camera it left can wait behind a move the camera is still answering, and reached the gateway
+  after the token had been revoked: it was refused, and that camera moved until its own timeout.
 - PTZ pads (Connection Browser and Perspective Camera Viewer): commands go one at a time, each
   once the one before it has been answered or given up after 40 s, above the gateway's own
   bound of about 30 s (they were given up after 5 s in the Connection Browser, while a slow

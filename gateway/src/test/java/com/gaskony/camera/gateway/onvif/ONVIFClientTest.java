@@ -610,4 +610,70 @@ class ONVIFClientTest {
             server.stop(0);
         }
     }
+
+    /** A quick camera on a local port, answering every request at once. */
+    private static com.sun.net.httpserver.HttpServer quickCamera() throws IOException {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", ex -> {
+            ex.getRequestBody().readAllBytes();
+            byte[] body = "<Envelope/>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, body.length);
+            ex.getResponseBody().write(body);
+            ex.close();
+        });
+        server.start();
+        return server;
+    }
+
+    /**
+     * After shutdownDeadlines() (module shutdown) the deadline timer is not made again: a SOAP
+     * request fails with an IOException, which callers handle, and starts no thread; after
+     * startDeadlines() requests run again.
+     */
+    @Test
+    void shutdownDeadlines_RefusesRequestsUntilStartDeadlines() throws Exception {
+        com.sun.net.httpserver.HttpServer server = quickCamera();
+        ONVIFClient quick = new ONVIFClient("127.0.0.1", server.getAddress().getPort(), "admin", "password",
+            false, 1, SslValidationMode.STRICT);
+        try {
+            ONVIFClient.shutdownDeadlines();
+            assertThatThrownBy(quick::getDeviceInformation)
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("shutting down");
+            assertThat(ONVIFClient.pendingAborts()).isZero();
+        } finally {
+            ONVIFClient.startDeadlines();
+        }
+        // Running again: the answer holds no device information, but it is not refused.
+        try {
+            quick.getDeviceInformation();
+        } catch (IOException e) {
+            assertThat(e.getMessage()).doesNotContain("shutting down");
+        } finally {
+            quick.close();
+            server.stop(0);
+        }
+    }
+
+    /** A request's abort is removed once the request ends, and no longer holds the request. */
+    @Test
+    void sendSoapRequest_LeavesNoAbortQueuedOnceAnswered() throws Exception {
+        com.sun.net.httpserver.HttpServer server = quickCamera();
+        ONVIFClient quick = new ONVIFClient("127.0.0.1", server.getAddress().getPort(), "admin", "password",
+            false, 5, SslValidationMode.STRICT);
+        try {
+            for (int i = 0; i < 3; i++) {
+                try {
+                    quick.getDeviceInformation();
+                } catch (IOException ignored) {
+                    // no device information in the answer
+                }
+            }
+            assertThat(ONVIFClient.pendingAborts()).isZero();
+        } finally {
+            quick.close();
+            server.stop(0);
+        }
+    }
 }

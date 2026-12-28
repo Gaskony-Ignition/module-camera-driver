@@ -426,7 +426,7 @@ class PtzHandlerTest {
      */
     @Test
     void stop_WhileTheCameraHangs_IsRefusedWith503AfterTheTurnWait() throws Exception {
-        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 200, 10_000, 60_000);
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 200, 10_000, 60_000, 5_000);
         CountDownLatch moveAtCamera = new CountDownLatch(1);
         CountDownLatch cameraAnswers = new CountDownLatch(1);
         doAnswer(inv -> {
@@ -462,7 +462,7 @@ class PtzHandlerTest {
      */
     @Test
     void move_SlowerThanTheCallBound_Is504AndKeepsTheTurnUntilTheCameraAnswers() throws Exception {
-        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 10_000, 200, 60_000);
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 10_000, 200, 60_000, 5_000);
         List<String> camera = Collections.synchronizedList(new ArrayList<>());
         CountDownLatch cameraAnswers = new CountDownLatch(1);
         doAnswer(inv -> {
@@ -555,29 +555,115 @@ class PtzHandlerTest {
      */
     @Test
     void stop_AfterACallThatNeverEnds_GetsTheTurnAtTheHoldBound() throws Exception {
-        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 5_000, 100, 500);
-        CountDownLatch cancelled = new CountDownLatch(1);
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 5_000, 100, 500, 5_000);
+        CountDownLatch testDone = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        // As a blocking socket read: an interrupt does not end it.
         doAnswer(inv -> {
-            try {
-                new CountDownLatch(1).await();
-            } catch (InterruptedException e) {
-                cancelled.countDown();
-                throw e;
+            while (testDone.getCount() > 0) {
+                try {
+                    testDone.await();
+                } catch (InterruptedException e) {
+                    interrupted.countDown();
+                }
             }
             return null;
         }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
         Answer moved = new Answer();
         Answer stopped = new Answer();
+        try {
+            bounded.handleMove(requestContext, moved.response);
+            verify(moved.response).sendError(eq(504), contains("did not answer"));
+            long started = System.currentTimeMillis();
+            bounded.handleStop(requestContext, stopped.response);
 
-        bounded.handleMove(requestContext, moved.response);
-        verify(moved.response).sendError(eq(504), contains("did not answer"));
-        long started = System.currentTimeMillis();
-        bounded.handleStop(requestContext, stopped.response);
+            assertThat(System.currentTimeMillis() - started).isLessThan(3000);
+            verify(onvifClient).ptzStop(PROFILE);
+            assertThat(stopped.body.toString()).isEqualTo("{\"success\":true}");
+            assertThat(interrupted.await(5, TimeUnit.SECONDS)).as("the call that never ended was interrupted").isTrue();
+        } finally {
+            testDone.countDown();
+        }
+    }
 
-        assertThat(System.currentTimeMillis() - started).isLessThan(3000);
-        verify(onvifClient).ptzStop(PROFILE);
-        assertThat(stopped.body.toString()).isEqualTo("{\"success\":true}");
-        assertThat(cancelled.await(5, TimeUnit.SECONDS)).as("the call that never ended was cancelled").isTrue();
+    /**
+     * The hold bound is above the client's own SOAP deadline (the request is aborted then), so the
+     * turn does not pass to the next command while this one may still be at the camera.
+     */
+    @Test
+    void holdBound_IsAboveTheClientsSoapDeadline() throws Exception {
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 10_000, 100, 200, 300);
+        when(onvifClient.totalDeadlineMs()).thenReturn(1_500L);
+        CountDownLatch testDone = new CountDownLatch(1);
+        doAnswer(inv -> {
+            while (testDone.getCount() > 0) {
+                try {
+                    testDone.await();
+                } catch (InterruptedException e) {
+                    // as a blocking read
+                }
+            }
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        Answer stopped = new Answer();
+        try {
+            bounded.handleMove(requestContext, new Answer().response);
+            long started = System.currentTimeMillis();
+            bounded.handleStop(requestContext, stopped.response);
+            long waited = System.currentTimeMillis() - started;
+            // The move started about 100 ms before: the turn passes at 1.5 s + 0.3 s after it.
+            assertThat(waited).isBetween(1_400L, 4_000L);
+            verify(onvifClient).ptzStop(PROFILE);
+        } finally {
+            testDone.countDown();
+        }
+    }
+
+    /** A call's hold timer goes when the call ends: a hold's moves do not queue a timer each. */
+    @Test
+    void holdTimer_IsCancelledWhenTheCallEnds() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            handler.handleMove(requestContext, new Answer().response);
+        }
+        assertThat(PtzHandler.pendingHoldTimers()).isZero();
+    }
+
+    /**
+     * A token its component has given up (a new camera, the component gone) still stops its
+     * camera, with a move in flight at the time: the pad's Stop for the camera it leaves is
+     * queued behind that move, and reaches the gateway after the new token was minted. (That it
+     * no longer moves the camera: SessionTokenStoreTest, CameraAccessTest.)
+     */
+    @Test
+    void stop_WithATokenRevokedWhileAMoveIsInFlight_StillStopsThatCamera() throws Exception {
+        List<String> camera = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch moveAtCamera = new CountDownLatch(1);
+        CountDownLatch cameraAnswers = new CountDownLatch(1);
+        doAnswer(inv -> {
+            camera.add("move:start");
+            moveAtCamera.countDown();
+            cameraAnswers.await(10, TimeUnit.SECONDS);
+            camera.add("move:end");
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        doAnswer(inv -> camera.add("stop")).when(onvifClient).ptzStop(anyString());
+        ExecutorService gatewayThreads = Executors.newFixedThreadPool(1);
+        try {
+            Future<?> m = gatewayThreads.submit(move(requestContext, new Answer().response));
+            assertThat(moveAtCamera.await(5, TimeUnit.SECONDS)).isTrue();
+            // The viewer switches to another camera: its token for this one is revoked, a new one minted.
+            com.gaskony.camera.gateway.auth.SessionTokenStore.revokeOwner(this);
+            com.gaskony.camera.gateway.auth.SessionTokenStore.mint(this, java.util.Set.of("OtherCam"), true, () -> true);
+            cameraAnswers.countDown();
+            m.get(5, TimeUnit.SECONDS);
+            Answer stopped = new Answer();
+            handler.handleStop(requestContext, stopped.response);
+            assertThat(stopped.body.toString()).isEqualTo("{\"success\":true}");
+            assertThat(camera).containsExactly("move:start", "move:end", "stop");
+        } finally {
+            cameraAnswers.countDown();
+            gatewayThreads.shutdownNow();
+        }
     }
 
     /**
@@ -586,7 +672,7 @@ class PtzHandlerTest {
      */
     @Test
     void stop_AfterAMoveThatFailed_ReachesTheCameraAtOnce() throws Exception {
-        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 200, 5_000, 60_000);
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 200, 5_000, 60_000, 5_000);
         doThrow(new java.io.IOException("camera unreachable"))
             .when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
         Answer moved = new Answer();
@@ -606,7 +692,7 @@ class PtzHandlerTest {
      */
     @Test
     void shutdownCalls_InterruptsARunningCallAndEndsItsPool() throws Exception {
-        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 5_000, 100, 60_000);
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 5_000, 100, 60_000, 5_000);
         CountDownLatch interrupted = new CountDownLatch(1);
         doAnswer(inv -> {
             try {
@@ -619,11 +705,21 @@ class PtzHandlerTest {
         }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
         ExecutorService pool = PtzHandler.callPool();
         bounded.handleMove(requestContext, new Answer().response);
+        try {
+            PtzHandler.shutdownCalls();
 
-        PtzHandler.shutdownCalls();
-
-        assertThat(interrupted.await(5, TimeUnit.SECONDS)).as("the running call was interrupted").isTrue();
-        assertThat(pool.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
-        assertThat(PtzHandler.callPool()).isNotSameAs(pool);
+            assertThat(interrupted.await(5, TimeUnit.SECONDS)).as("the running call was interrupted").isTrue();
+            assertThat(pool.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+            // Not made again while shut down: a command is refused, no thread is started.
+            Answer refused = new Answer();
+            handler.handleStop(requestContext, refused.response);
+            verify(refused.response).sendError(eq(503), contains("shutting down"));
+            assertThat(PtzHandler.callPool()).isNull();
+        } finally {
+            PtzHandler.startCalls();
+        }
+        handler.handleStop(requestContext, new Answer().response);
+        verify(onvifClient).ptzStop(PROFILE);
+        assertThat(PtzHandler.callPool()).isNotSameAs(pool).isNotNull();
     }
 }

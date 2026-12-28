@@ -25,11 +25,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Handles PTZ (Pan-Tilt-Zoom) control requests for cameras with ONVIF PTZ capability.
@@ -47,11 +50,15 @@ public class PtzHandler extends BaseHandler {
     static final long TURN_WAIT_MS = 15_000;
     static final long CALL_WAIT_MS = 15_000;
     /**
-     * The longest a call keeps its camera's turn. The call ends long before in practice (ONVIFClient
-     * gives a request up after three device timeouts); past this the turn is given back and the call
-     * cancelled whatever it is doing, so a call that never ends cannot refuse every later command.
+     * The longest a call keeps its camera's turn: TURN_HOLD_MS, or the client's own SOAP deadline
+     * (ONVIFClient: three device timeouts in all, then the request is aborted) and a margin, if that
+     * is longer. The camera's request has been aborted by then, so the turn passes to the next
+     * command with nothing of this one still at the camera. The bound is a backstop for a call
+     * that is not a camera request (or a client that misses its deadline): it is given back then
+     * whatever the call is doing, and the call is interrupted.
      */
     static final long TURN_HOLD_MS = 60_000;
+    static final long TURN_HOLD_MARGIN_MS = 5_000;
 
     /** A camera's PTZ order: whose turn it is, and the newest command that has come in. */
     static final class Order {
@@ -76,12 +83,18 @@ public class PtzHandler extends BaseHandler {
 
     /** The camera calls, off the servlet threads, so a slow camera holds no request past its bound. */
     private static ExecutorService ptzCalls;
-    /** Gives a call's turn back at TURN_HOLD_MS. */
-    private static ScheduledExecutorService ptzTimers;
+    /** Gives a call's turn back at its hold bound. */
+    private static ScheduledThreadPoolExecutor ptzTimers;
+    /** Set by shutdownCalls(), cleared by startCalls(): no pool is made while it is set. */
+    private static boolean callsStopped;
     private static final Object POOLS_LOCK = new Object();
 
+    /** The call pool, or null once the module is shutting down (not made again then). */
     private static ExecutorService calls() {
         synchronized (POOLS_LOCK) {
+            if (callsStopped) {
+                return null;
+            }
             if (ptzCalls == null || ptzCalls.isShutdown()) {
                 ptzCalls = Executors.newCachedThreadPool(r -> {
                     Thread t = new Thread(r, "camera-driver-ptz");
@@ -93,14 +106,19 @@ public class PtzHandler extends BaseHandler {
         }
     }
 
+    /** The turn timer, or null once the module is shutting down. A cancelled timer is removed. */
     private static ScheduledExecutorService timers() {
         synchronized (POOLS_LOCK) {
+            if (callsStopped) {
+                return null;
+            }
             if (ptzTimers == null || ptzTimers.isShutdown()) {
-                ptzTimers = Executors.newSingleThreadScheduledExecutor(r -> {
+                ptzTimers = new ScheduledThreadPoolExecutor(1, r -> {
                     Thread t = new Thread(r, "camera-driver-ptz-turn");
                     t.setDaemon(true);
                     return t;
                 });
+                ptzTimers.setRemoveOnCancelPolicy(true);
             }
             return ptzTimers;
         }
@@ -108,10 +126,12 @@ public class PtzHandler extends BaseHandler {
 
     /**
      * Stops the PTZ call threads (module shutdown): a call still running is interrupted, and no
-     * thread keeps the module's classloader after an upgrade. Made again if a command comes after.
+     * thread keeps the module's classloader after an upgrade. Commands are refused (503) until
+     * startCalls().
      */
     public static void shutdownCalls() {
         synchronized (POOLS_LOCK) {
+            callsStopped = true;
             if (ptzCalls != null) {
                 ptzCalls.shutdownNow();
                 ptzCalls = null;
@@ -123,7 +143,21 @@ public class PtzHandler extends BaseHandler {
         }
     }
 
-    /** The pool the next call runs on (tests: that a shutdown ends it). */
+    /** Lets PTZ commands run again (module startup). */
+    public static void startCalls() {
+        synchronized (POOLS_LOCK) {
+            callsStopped = false;
+        }
+    }
+
+    /** Hold timers still queued (tests: that a call's timer goes when the call ends). */
+    static int pendingHoldTimers() {
+        synchronized (POOLS_LOCK) {
+            return ptzTimers == null ? 0 : ptzTimers.getQueue().size();
+        }
+    }
+
+    /** The pool the next call runs on, or null while shut down (tests). */
     static ExecutorService callPool() {
         synchronized (POOLS_LOCK) {
             return calls();
@@ -139,12 +173,14 @@ public class PtzHandler extends BaseHandler {
     private final long turnWaitMs;
     private final long callWaitMs;
     private final long turnHoldMs;
+    private final long turnHoldMarginMs;
 
     public PtzHandler(GatewayContext context,
                       CameraExtensionPoint cameraExtensionPoint,
                       Go2RtcManager go2RtcManager,
                       String moduleVersion) {
-        this(context, cameraExtensionPoint, go2RtcManager, moduleVersion, TURN_WAIT_MS, CALL_WAIT_MS, TURN_HOLD_MS);
+        this(context, cameraExtensionPoint, go2RtcManager, moduleVersion, TURN_WAIT_MS, CALL_WAIT_MS, TURN_HOLD_MS,
+            TURN_HOLD_MARGIN_MS);
     }
 
     /** With other bounds, for tests. */
@@ -154,11 +190,13 @@ public class PtzHandler extends BaseHandler {
                String moduleVersion,
                long turnWaitMs,
                long callWaitMs,
-               long turnHoldMs) {
+               long turnHoldMs,
+               long turnHoldMarginMs) {
         super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
         this.turnWaitMs = turnWaitMs;
         this.callWaitMs = callWaitMs;
         this.turnHoldMs = turnHoldMs;
+        this.turnHoldMarginMs = turnHoldMarginMs;
     }
 
     /**
@@ -202,14 +240,27 @@ public class PtzHandler extends BaseHandler {
                 order.turn.release();
             }
         };
+        ExecutorService pool = calls();
+        ScheduledExecutorService timer = timers();
+        if (pool == null || timer == null) {
+            giveBack.run();
+            response.sendError(503, "PTZ " + what + " refused: the module is shutting down");
+            return;
+        }
+        // The call's own hold timer, cancelled when the call ends (a hold sends a move every 2 s).
+        AtomicReference<ScheduledFuture<?>> holdTimer = new AtomicReference<>();
         Future<?> sent;
         try {
-            sent = calls().submit(() -> {
+            sent = pool.submit(() -> {
                 try {
                     call.run(client);
                     return null;
                 } finally {
                     giveBack.run();
+                    ScheduledFuture<?> t = holdTimer.getAndSet(null);
+                    if (t != null) {
+                        t.cancel(false);
+                    }
                 }
             });
         } catch (RejectedExecutionException e) {
@@ -217,13 +268,25 @@ public class PtzHandler extends BaseHandler {
             response.sendError(503, "PTZ " + what + " refused: " + e.getMessage());
             return;
         }
-        timers().schedule(() -> {
-            if (!sent.isDone()) {
-                logger.warn("PTZ {} for device {}: no end after {} ms; the camera's turn is given back", what, deviceName, turnHoldMs);
-                giveBack.run();
-                sent.cancel(true);
+        long soapMs = client.totalDeadlineMs();
+        long holdMs = soapMs > 0 ? Math.max(turnHoldMs, soapMs + turnHoldMarginMs) : turnHoldMs;
+        try {
+            holdTimer.set(timer.schedule(() -> {
+                if (!sent.isDone()) {
+                    logger.warn("PTZ {} for device {}: no end after {} ms; the camera's turn is given back", what, deviceName, holdMs);
+                    giveBack.run();
+                    sent.cancel(true);
+                }
+            }, holdMs, TimeUnit.MILLISECONDS));
+        } catch (RejectedExecutionException e) {
+            logger.debug("PTZ {} for device {}: no hold timer (the module is shutting down)", what, deviceName);
+        }
+        if (sent.isDone()) {
+            ScheduledFuture<?> t = holdTimer.getAndSet(null);
+            if (t != null) {
+                t.cancel(false);
             }
-        }, turnHoldMs, TimeUnit.MILLISECONDS);
+        }
         try {
             sent.get(callWaitMs, TimeUnit.MILLISECONDS);
             response.setContentType("application/json");
@@ -250,7 +313,7 @@ public class PtzHandler extends BaseHandler {
             return null;
         }
         // After the input checks (which change nothing), before anything reaches the camera.
-        if (!csrfOk(requestContext, response)) {
+        if (!csrfOk(requestContext, response, com.gaskony.camera.gateway.auth.SessionTokenStore.Scope.PTZ)) {
             return null;
         }
 
@@ -285,7 +348,7 @@ public class PtzHandler extends BaseHandler {
             return null;
         }
         // After the input checks (which change nothing), before anything reaches the camera.
-        if (!csrfOk(requestContext, response)) {
+        if (!csrfOk(requestContext, response, com.gaskony.camera.gateway.auth.SessionTokenStore.Scope.STOP)) {
             return null;
         }
 
@@ -353,7 +416,8 @@ public class PtzHandler extends BaseHandler {
      * Perspective components prove themselves with {@code X-Camera-Token}, which another site
      * can neither read nor send, and API-token callers send no cookie, so neither needs more.
      */
-    static boolean csrfOk(RequestContext ctx, HttpServletResponse response) throws java.io.IOException {
+    static boolean csrfOk(RequestContext ctx, HttpServletResponse response,
+                          com.gaskony.camera.gateway.auth.SessionTokenStore.Scope scope) throws java.io.IOException {
         jakarta.servlet.http.HttpServletRequest req = ctx.getRequest();
         String origin = req.getHeader("Origin");
         if (origin != null && !origin.isEmpty() && !"null".equals(origin)
@@ -363,8 +427,7 @@ public class PtzHandler extends BaseHandler {
         }
         // A valid PTZ token for this camera proves the caller; a header that merely is present
         // proves nothing, so anything else goes through the session check below.
-        if (com.gaskony.camera.gateway.auth.SessionTokenStore.allows(req, ctx.getParameter("device"),
-                com.gaskony.camera.gateway.auth.SessionTokenStore.Scope.PTZ)) {
+        if (com.gaskony.camera.gateway.auth.SessionTokenStore.allows(req, ctx.getParameter("device"), scope)) {
             return true;
         }
         java.util.Optional<? extends WebUiSession> session = WebUiSession.find(ctx);

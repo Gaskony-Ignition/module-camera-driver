@@ -102,6 +102,10 @@ public class CameraModuleHook extends AbstractDeviceModuleHook {
     public void startup(LicenseState licenseState) {
         logger.info("Camera Driver module starting...");
 
+        // PTZ call threads and the SOAP deadline timer may run again (a shutdown stops them).
+        com.gaskony.camera.gateway.servlet.handlers.PtzHandler.startCalls();
+        com.gaskony.camera.gateway.onvif.ONVIFClient.startDeadlines();
+
         // Register single resource bundle for the unified Camera device type
         BundleUtil.get().addBundle(
             "Camera",

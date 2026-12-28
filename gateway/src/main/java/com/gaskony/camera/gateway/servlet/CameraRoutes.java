@@ -167,7 +167,7 @@ public class CameraRoutes {
             .handler(ptzHandler::handleStop)
             .type(RouteGroup.TYPE_JSON)
             .method(HttpMethod.POST)
-            .accessControl(CameraAccess.CONTROL_CAMERA)
+            .accessControl(CameraAccess.STOP_CAMERA)
             .mount();
 
         routes.newRoute(CameraDriverPaths.ROUTE_PTZ_STATUS)

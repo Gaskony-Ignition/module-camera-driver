@@ -48,6 +48,13 @@ public final class CameraAccess {
         ADMIN, new ComponentToken(SessionTokenStore.Scope.PTZ)));
 
     /**
+     * Stopping a camera's movement: as CONTROL_CAMERA, and also a PTZ token its component has just
+     * given up (a new camera, the component gone), for a short while (SessionTokenStore.STOP_GRACE_MS).
+     */
+    public static final AccessControlStrategy STOP_CAMERA = AccessControlStrategy.or(List.of(
+        ADMIN, new ComponentToken(SessionTokenStore.Scope.STOP)));
+
+    /**
      * The camera a request is about: the {@code device} query parameter, or the {@code :name}
      * path parameter of {@code /device/:name/status}.
      */

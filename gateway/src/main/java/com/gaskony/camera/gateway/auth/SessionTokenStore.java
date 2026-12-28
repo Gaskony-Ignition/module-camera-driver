@@ -47,14 +47,28 @@ public final class SessionTokenStore {
     /** Hard cap on stored tokens, a backstop against unbounded growth. */
     static final int MAX_TOKENS = 10_000;
 
-    /** What a token lets its holder do. */
-    public enum Scope { VIEW, PTZ }
+    /** What a token lets its holder do: view, move (PTZ), or stop a camera's movement. */
+    public enum Scope { VIEW, PTZ, STOP }
 
-    private record Grant(Object owner, Set<String> cameras, boolean ptz, long expiresAt, BooleanSupplier sessionLive) {
+    /**
+     * How long a PTZ token still allows a Stop on its cameras once its owner's tokens are revoked
+     * (the component was given another camera, or went). Its pad's Stop for the camera it leaves
+     * can still be queued behind a move in flight (up to the PTZ request bound, about 30 s); were
+     * it refused, that camera would move until its own timeout. A Stop is all it allows.
+     */
+    static final long STOP_GRACE_MS = 60_000L;
+
+    private record Grant(Object owner, Set<String> cameras, boolean ptz, long expiresAt, BooleanSupplier sessionLive,
+                         boolean stopOnly) {
         boolean allows(String camera, Scope scope, long now) {
+            boolean scopeOk = switch (scope) {
+                case VIEW -> !stopOnly;
+                case PTZ -> !stopOnly && ptz;
+                case STOP -> ptz;
+            };
             return now < expiresAt
                 && camera != null && cameras.contains(camera)
-                && (scope == Scope.VIEW || ptz)
+                && scopeOk
                 && sessionLive.getAsBoolean();
         }
     }
@@ -103,13 +117,33 @@ public final class SessionTokenStore {
         SECURE_RANDOM.nextBytes(raw);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         TOKENS.put(token, new Grant(owner, Set.copyOf(cameras), ptz,
-            System.currentTimeMillis() + DEFAULT_TTL_MS, sessionLive));
+            System.currentTimeMillis() + DEFAULT_TTL_MS, sessionLive, false));
         return token;
     }
 
-    /** Ends every token the given owner minted (called when the component shuts down). */
+    /**
+     * Ends every token the given owner minted (the component shut down, or is given a new token
+     * for other cameras). A PTZ token keeps, for {@link #STOP_GRACE_MS}, only the right to stop its
+     * cameras, so a Stop its pad still has queued reaches the camera it leaves.
+     */
     public static void revokeOwner(Object owner) {
-        TOKENS.values().removeIf(g -> g.owner() == owner);
+        revokeOwner(owner, STOP_GRACE_MS);
+    }
+
+    static void revokeOwner(Object owner, long stopGraceMs) {
+        long until = System.currentTimeMillis() + stopGraceMs;
+        for (Map.Entry<String, Grant> e : TOKENS.entrySet()) {
+            Grant g = e.getValue();
+            if (g.owner() != owner) {
+                continue;
+            }
+            if (g.ptz() && !g.stopOnly() && stopGraceMs > 0) {
+                TOKENS.replace(e.getKey(), g, new Grant(g.owner(), g.cameras(), true, Math.min(g.expiresAt(), until),
+                    g.sessionLive(), true));
+            } else {
+                TOKENS.remove(e.getKey(), g);
+            }
+        }
     }
 
     /**

@@ -3,7 +3,10 @@ package com.gaskony.camera.gateway.auth;
 import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpServletRequest;
+import com.inductiveautomation.ignition.gateway.dataroutes.RouteAccess;
 import org.junit.jupiter.api.Test;
+
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -61,5 +64,25 @@ class CameraAccessTest {
     @Test
     void agreeingParametersAreFine() {
         assertThat(CameraAccess.requestedCamera(ctx("/data/camera-driver/device/B/status", "B", new String[] {"B"}, null))).isEqualTo("B");
+    }
+
+    /**
+     * The PTZ routes' component-token checks: a token its component has given up (a new camera)
+     * still passes the Stop route's check for its camera, not the move route's.
+     */
+    @Test
+    void aGivenUpPtzTokenPassesTheStopCheckOnlyForItsCamera() {
+        Object owner = new Object();
+        String token = SessionTokenStore.mint(owner, Set.of("A"), true, () -> true);
+        SessionTokenStore.revokeOwner(owner);
+        RequestContext forA = ctx("/data/camera-driver/ptz/stop", null, new String[] {"A"}, null);
+        when(forA.getRequest().getHeader(SessionTokenStore.HEADER)).thenReturn(token);
+        RequestContext forB = ctx("/data/camera-driver/ptz/stop", null, new String[] {"B"}, null);
+        when(forB.getRequest().getHeader(SessionTokenStore.HEADER)).thenReturn(token);
+
+        assertThat(new CameraAccess.ComponentToken(SessionTokenStore.Scope.STOP).canAccess(forA)).isEqualTo(RouteAccess.GRANTED);
+        assertThat(new CameraAccess.ComponentToken(SessionTokenStore.Scope.PTZ).canAccess(forA)).isNotEqualTo(RouteAccess.GRANTED);
+        assertThat(new CameraAccess.ComponentToken(SessionTokenStore.Scope.STOP).canAccess(forB)).isNotEqualTo(RouteAccess.GRANTED);
+        SessionTokenStore.reset();
     }
 }
