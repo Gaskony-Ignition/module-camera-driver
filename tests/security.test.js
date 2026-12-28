@@ -225,73 +225,135 @@ test('Ignition API tokens: Read lets a token view cameras but not read the log o
   }
 });
 
+const SCIM = '/data/api/v1/scim/default/v2';
+
+// The id of the gateway user with this name, or null: for a user whose making was not answered
+// as expected (no id in hand) but may have happened.
+async function scimUserIdByName(name) {
+  const list = await t.api(admin.ctx, 'GET', `${SCIM}/Users?startIndex=1&count=1000`);
+  assert.strictEqual(list.status, 200, `SCIM users: ${list.status}`);
+  const user = (list.json.Resources || []).find((u) => u.userName === name);
+  return user ? user.id : null;
+}
+
 // A second gateway user, in the Administrator role (so it has Read), made through the gateway's
-// SCIM API for the length of fn, then removed and the role's members put back. Whatever fails after
-// the user is made (finding the role, adding the user to it, fn itself), the user is deleted first,
-// then the role restored if it was changed; a cleanup that fails fails the test, after both are tried.
-async function withSecondUser(fn) {
-  const S = '/data/api/v1/scim/default/v2';
+// SCIM API for the length of fn, then removed and the role's members put back.
+// - Everything after the POST is inside the try: whatever fails (the POST's answer, finding the
+//   role, adding the user to it, fn itself), the user is deleted, looked up by name if the POST
+//   gave no id, and the role restored if it was read.
+// - Each cleanup step runs whatever the one before did (a DELETE that throws does not skip the
+//   restore). Its failure is logged, and fails a test that otherwise passed; it never replaces
+//   the test's own error.
+// Options, for the helper's own tests: role (its name), name (the user's), call (the SCIM request,
+// to inject a failure).
+async function withSecondUser(fn, { role: roleName = 'Administrator', name = `camdrv-other-${Date.now()}`, call = (method, path, opts) => t.api(admin.ctx, method, path, opts) } = {}) {
   const headers = async () => ({ 'X-CSRF-Token': await csrf(), 'Content-Type': 'application/json' });
-  const name = `camdrv-other-${Date.now()}`;
-  // Hex only between fixed ends: no letter of "password", so the gateway's password policy (no form of
-  // that word) cannot refuse it, as it refused 1 random base-36 password in a full run.
+  // Hex only between fixed ends: hex has no p, s, w or r, so it cannot spell any form of the word
+  // "password", which the gateway's password policy refuses (it refused 1 random base-36 password
+  // in a full run).
   const pass = `Cd-${require('node:crypto').randomBytes(12).toString('hex')}-9Q`;
-  const made = await t.api(admin.ctx, 'POST', `${S}/Users`, { headers: await headers(), data: JSON.stringify({ schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: name, password: pass }) });
-  assert.strictEqual(made.status, 201, `SCIM user: ${made.status} ${made.text.slice(0, 200)}`);
-  const id = made.json.id;
+  let id = null;
   let role = null;
   let before = null;
-  let cleanupError = null;
   let passed = false;
+  const cleanupErrors = [];
   try {
-    const groups = await t.api(admin.ctx, 'GET', `${S}/Groups`);
+    const made = await call('POST', `${SCIM}/Users`, { headers: await headers(), data: JSON.stringify({ schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: name, password: pass }) });
+    if (made.json && made.json.id) id = made.json.id;
+    assert.strictEqual(made.status, 201, `SCIM user: ${made.status} ${(made.text || '').slice(0, 200)}`);
+    const groups = await call('GET', `${SCIM}/Groups`);
     assert.strictEqual(groups.status, 200, `SCIM groups: ${groups.status}`);
-    role = (groups.json.Resources || []).find((g) => g.displayName === 'Administrator');
-    assert.ok(role, 'SCIM: no Administrator role');
-    const got = await t.api(admin.ctx, 'GET', `${S}/Groups/${role.id}`);
+    role = (groups.json.Resources || []).find((g) => g.displayName === roleName);
+    assert.ok(role, `SCIM: no ${roleName} role`);
+    const got = await call('GET', `${SCIM}/Groups/${role.id}`);
     assert.strictEqual(got.status, 200, `SCIM role read: ${got.status}`);
     before = got.json;
     delete before.meta;
     const withUser = { ...before, members: [...(before.members || []), { value: id }] };
-    const put = await t.api(admin.ctx, 'PUT', `${S}/Groups/${role.id}`, { headers: await headers(), data: JSON.stringify(withUser) });
+    const put = await call('PUT', `${SCIM}/Groups/${role.id}`, { headers: await headers(), data: JSON.stringify(withUser) });
     assert.ok([200, 201, 204].includes(put.status), `SCIM role: ${put.status}`);
     const result = await fn({ name, pass, id });
     passed = true;
     return result;
   } finally {
     // The user first: a user left behind is an Administrator with a password nobody has.
-    const del = await t.api(admin.ctx, 'DELETE', `${S}/Users/${id}`, { headers: { 'X-CSRF-Token': await csrf() } });
-    if (![200, 204].includes(del.status)) cleanupError = `SCIM user ${name} not deleted: ${del.status}`;
-    if (before) {
-      const restore = await t.api(admin.ctx, 'PUT', `${S}/Groups/${role.id}`, { headers: await headers(), data: JSON.stringify(before) });
-      if (![200, 201, 204].includes(restore.status)) cleanupError = `${cleanupError ? `${cleanupError}; ` : ''}SCIM role not restored: ${restore.status}`;
+    try {
+      if (id === null) id = await scimUserIdByName(name);
+      if (id !== null) {
+        const del = await call('DELETE', `${SCIM}/Users/${id}`, { headers: { 'X-CSRF-Token': await csrf() } });
+        if (![200, 204].includes(del.status)) cleanupErrors.push(`SCIM user ${name} not deleted: ${del.status}`);
+      }
+    } catch (e) {
+      cleanupErrors.push(`SCIM user ${name} not deleted: ${e.message}`);
     }
-    // Reported without hiding the test's own failure: logged always, and thrown when nothing else
-    // failed, so a passing test with a failed cleanup fails.
-    if (cleanupError) {
-      console.error(cleanupError);
-      if (passed) throw new Error(cleanupError); // eslint-disable-line no-unsafe-finally
+    if (before) {
+      try {
+        const restore = await call('PUT', `${SCIM}/Groups/${role.id}`, { headers: await headers(), data: JSON.stringify(before) });
+        if (![200, 201, 204].includes(restore.status)) cleanupErrors.push(`SCIM role ${roleName} not restored: ${restore.status}`);
+      } catch (e) {
+        cleanupErrors.push(`SCIM role ${roleName} not restored: ${e.message}`);
+      }
+    }
+    if (cleanupErrors.length) {
+      console.error(cleanupErrors.join('; '));
+      if (passed) throw new Error(cleanupErrors.join('; ')); // eslint-disable-line no-unsafe-finally
     }
   }
 }
 
+// The members of the Administrator role, sorted.
+async function adminRoleMembers() {
+  const role = ((await t.api(admin.ctx, 'GET', `${SCIM}/Groups`)).json.Resources || []).find((g) => g.displayName === 'Administrator');
+  return ((await t.api(admin.ctx, 'GET', `${SCIM}/Groups/${role.id}`)).json.members || []).map((m) => m.value).sort();
+}
+
+test('second-user helper: a setup failure after the user is made (no such role) still deletes the user', async () => {
+  const name = `camdrv-other-norole-${Date.now()}`;
+  await assert.rejects(withSecondUser(async () => assert.fail('fn ran without its role'), { role: 'camdrv-no-such-role', name }), /no camdrv-no-such-role role/);
+  assert.strictEqual(await scimUserIdByName(name), null, 'the user is still there');
+});
+
+test('second-user helper: a POST that made the user but did not answer 201 still has the user deleted (found by name)', async () => {
+  const name = `camdrv-other-post-${Date.now()}`;
+  const call = async (method, path, opts) => {
+    const res = await t.api(admin.ctx, method, path, opts);
+    // The user is made, but the answer is lost: no 201, no id.
+    if (method === 'POST' && path.endsWith('/Users')) return { status: 500, json: null, text: 'injected' };
+    return res;
+  };
+  await assert.rejects(withSecondUser(async () => assert.fail('fn ran after a failed POST'), { name, call }), /SCIM user: 500/);
+  assert.strictEqual(await scimUserIdByName(name), null, 'the user is still there');
+});
+
+test('second-user helper: a DELETE that throws neither skips the role restore nor hides the test\'s own error', async () => {
+  const membersBefore = await adminRoleMembers();
+  const name = `camdrv-other-del-${Date.now()}`;
+  const call = async (method, path, opts) => {
+    if (method === 'DELETE') throw new Error('injected network failure');
+    return t.api(admin.ctx, method, path, opts);
+  };
+  try {
+    await assert.rejects(withSecondUser(async () => { throw new Error('the work inside fails'); }, { name, call }), /the work inside fails/);
+    assert.deepStrictEqual(await adminRoleMembers(), membersBefore, 'the role was not restored');
+  } finally {
+    // The injected failure left the user: remove it here.
+    const id = await scimUserIdByName(name);
+    if (id) await t.api(admin.ctx, 'DELETE', `${SCIM}/Users/${id}`, { headers: { 'X-CSRF-Token': await csrf() } });
+  }
+});
+
 // The helper itself: a failure inside it still deletes the user and puts the role back.
 test('second-user helper: a failure inside it leaves no user behind and the Administrator role as it was', async () => {
-  const S = '/data/api/v1/scim/default/v2';
-  const adminRole = async () => {
-    const role = ((await t.api(admin.ctx, 'GET', `${S}/Groups`)).json.Resources || []).find((g) => g.displayName === 'Administrator');
-    return ((await t.api(admin.ctx, 'GET', `${S}/Groups/${role.id}`)).json.members || []).map((m) => m.value).sort();
-  };
-  const membersBefore = await adminRole();
+  const membersBefore = await adminRoleMembers();
   let made = null;
   await assert.rejects(withSecondUser(async ({ id }) => {
     made = id;
-    assert.ok((await adminRole()).includes(id), 'the user was not added to the role');
+    assert.ok((await adminRoleMembers()).includes(id), 'the user was not added to the role');
     throw new Error('the work inside fails');
   }), /the work inside fails/);
   assert.ok(made, 'no user was made');
-  assert.strictEqual((await t.api(admin.ctx, 'GET', `${S}/Users/${made}`)).status, 404, 'the user is still there');
-  assert.deepStrictEqual(await adminRole(), membersBefore);
+  assert.strictEqual((await t.api(admin.ctx, 'GET', `${SCIM}/Users/${made}`)).status, 404, 'the user is still there');
+  assert.deepStrictEqual(await adminRoleMembers(), membersBefore);
 });
 
 // /health names its caller (the Connection Browser starts its views afresh when the user changes):
