@@ -325,6 +325,6 @@ gateway runs it.
 | refusal2027 | `env IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/refusal.js` |
 
 Counts at 4.0.0 (review r18 fixes): JUnit 581 (gateway and common) plus the build's
-`testDownloadGuard`, Vitest 145 in 18 files, harness 6, real-gateway 140 across the seven suites
+`testDownloadGuard`, Vitest 146 in 18 files, harness 6, real-gateway 140 across the seven suites
 (security 51; listeners 6, one of them the go2rtc restart check; perspective 26;
 connection-browser 26; log-restart 3).

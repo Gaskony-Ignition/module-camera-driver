@@ -336,6 +336,24 @@ describe('App: a session that ends', () => {
     expect(localStorage.getItem('camera-driver-grid-events')).toContain('Bob')
   })
 
+  it('while another tab\'s record stays someone else and this tab\'s answers stay its own user: exactly 3 quick rechecks at 1 s, then the usual 5 s', async () => {
+    render(<App />)
+    await advance(0)
+    // Another tab records Bob; this tab's answers keep saying Alice (no storage event here).
+    localStorage.setItem('camera-driver-caller', callerTag('default:bob'))
+    const checkTimes: number[] = []
+    let calls = vi.mocked(apiFetch).mock.calls.filter(([u]) => String(u).includes('health')).length
+    for (let t = 1; t <= 20; t++) {
+      await advance(1_000)
+      const now = vi.mocked(apiFetch).mock.calls.filter(([u]) => String(u).includes('health')).length
+      for (; calls < now; calls++) checkTimes.push(t)
+    }
+    // The timed check at 5 s finds the mismatch; rechecks at 6, 7 and 8 s; then every 5 s.
+    expect(checkTimes).toEqual([5, 6, 7, 8, 13, 18])
+    expect(localStorage.getItem('camera-driver-caller')).toBe(callerTag('default:bob'))
+    expect(mounts).toEqual({ count: 1, unmounts: 0 })
+  })
+
   it('a failure older than an answer already handled is dropped: it neither counts nor delays the next check', async () => {
     render(<App />)
     await advance(0)
