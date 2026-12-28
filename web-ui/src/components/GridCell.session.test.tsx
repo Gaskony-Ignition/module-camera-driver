@@ -6,7 +6,7 @@
 import { render, fireEvent, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import GridCell from './GridCell'
-import { resetSessionForTest, resumeSession, suspendSession } from '../utils/session'
+import { resetSessionForTest, resumeSession, suspendSession, trackedForTest } from '../utils/session'
 import type { Device } from '../types/device'
 
 const engines: Array<{ start: ReturnType<typeof vi.fn>, stop: ReturnType<typeof vi.fn> }> = []
@@ -64,5 +64,17 @@ describe('GridCell while the session has ended', () => {
     expect(engine.stop).toHaveBeenCalledTimes(1)
     resumeSession()
     expect(engine.start).toHaveBeenCalledTimes(2)
+  })
+
+  it('a cell that goes while signed out (a view change, another camera) is not started again when the session is back', async () => {
+    const view = cell()
+    await advance(0)
+    fireEvent.click(view.container.querySelector('button[aria-label="Play stream"]') as HTMLElement)
+    const engine = engines[0]
+    suspendSession()
+    view.unmount()
+    expect(trackedForTest()).toEqual({ running: 0, suspended: 0 })
+    resumeSession()
+    expect(engine.start).toHaveBeenCalledTimes(1)
   })
 })

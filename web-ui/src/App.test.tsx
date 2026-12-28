@@ -140,6 +140,50 @@ describe('App: a session that ends', () => {
     expect(trackedForTest()).toEqual({ running: 1, suspended: 0 })
   })
 
+  it('the card takes the focus once, when it appears: moved elsewhere, it is not taken back by later checks or renders', async () => {
+    render(<App />)
+    await advance(0)
+    healthStatus = 401
+    await advance(5_000)
+    expect(document.activeElement?.textContent?.trim()).toBe('Log In to Gateway')
+    ;(document.activeElement as HTMLElement).blur()
+    expect(document.activeElement).toBe(document.body)
+    // Two more refused checks (10 s each) and a metrics answer (a re-render) in between.
+    await advance(20_000)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('another user signing in clears what the last one left in this browser: Live View\'s groups and event log', async () => {
+    localStorage.setItem('camera-driver-grid-events', '[{"camera":"CamA","message":"Stream started"}]')
+    localStorage.setItem('camera-driver-grid-groups', '{"g1":{"name":"Yard"}}')
+    localStorage.setItem('camera-driver-grid-group', 'g1')
+    localStorage.setItem('camera-driver-grid-size', '3x3')
+    render(<App />)
+    await advance(0)
+    // The same user again keeps them.
+    await advance(5_000)
+    expect(localStorage.getItem('camera-driver-grid-events')).not.toBeNull()
+    caller = 'default:bob'
+    await advance(5_000)
+    expect(localStorage.getItem('camera-driver-grid-events')).toBeNull()
+    expect(localStorage.getItem('camera-driver-grid-groups')).toBeNull()
+    expect(localStorage.getItem('camera-driver-grid-group')).toBeNull()
+    // Layout, not the user's: kept.
+    expect(localStorage.getItem('camera-driver-grid-size')).toBe('3x3')
+  })
+
+  it('another user who signed in in another tab is noticed as soon as this tab is back, not at the next check', async () => {
+    render(<App />)
+    await advance(0)
+    expect(mounts.count).toBe(1)
+    caller = 'default:bob'
+    await advance(1_000)
+    expect(mounts.count).toBe(1)
+    window.dispatchEvent(new Event('focus'))
+    await advance(0)
+    expect(mounts).toEqual({ count: 2, unmounts: 1 })
+  })
+
   it('while covered: no skip link into the views, and the card\'s link has the focus', async () => {
     render(<App />)
     await advance(0)

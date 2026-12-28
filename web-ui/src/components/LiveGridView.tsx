@@ -6,6 +6,7 @@ import GridGroupModal from './GridGroupModal'
 import { apiGet } from '../utils/apiClient'
 import { API_ENDPOINTS } from '../constants/api'
 import type { Device, DevicesResponse, GridEvent } from '../types/device'
+import { LIVE_VIEW_KEYS } from '../constants/storage'
 import './LiveGridView.css'
 
 type GridSize = '1x1' | '2x2' | '3x3' | '4x4'
@@ -14,12 +15,7 @@ const GRID_SIZES: GridSize[] = ['1x1', '2x2', '3x3', '4x4']
 const GRID_MAX_EVENTS = 200
 const DISPLAY_EVENTS = 20
 
-const STORAGE_KEYS = {
-  gridSize: 'camera-driver-grid-size',
-  gridGroup: 'camera-driver-grid-group',
-  gridGroups: 'camera-driver-grid-groups',
-  gridEvents: 'camera-driver-grid-events',
-}
+const STORAGE_KEYS = LIVE_VIEW_KEYS
 
 const DEFAULT_GROUP_ID = '__default__'
 

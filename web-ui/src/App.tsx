@@ -4,6 +4,7 @@ import { API_ENDPOINTS } from './constants/api'
 import { API } from './api/paths'
 import { apiFetch } from './utils/apiClient'
 import { forgetEngines, resumeSession, suspendSession } from './utils/session'
+import { clearPerUserData } from './constants/storage'
 import type { HealthData, MetricsData } from './types/device'
 import Sidebar from './components/Sidebar'
 import StatusBar from './components/StatusBar'
@@ -55,8 +56,10 @@ function App() {
         const data: HealthData = await res.json()
         const caller = data.caller ?? ''
         if (callerRef.current !== null && caller !== callerRef.current) {
-          // Another user: the views start again from nothing, and their engines are dropped.
+          // Another user: the views start again from nothing, their engines are dropped, and
+          // what the last user left in this browser (Live View's groups and event log) is cleared.
           forgetEngines()
+          clearPerUserData()
           setViewsKey(k => k + 1)
         }
         callerRef.current = caller
@@ -102,7 +105,17 @@ function App() {
   useEffect(() => {
     checkHealth()
     fetchMetrics()
+    // Back on this tab (signed in or out, perhaps as someone else, in another one): ask at once,
+    // so the views are covered, or started again for another user, without waiting for the next
+    // check (up to 5 s, or 30 s on an outage).
+    const onReturn = () => {
+      if (document.visibilityState === 'visible') checkHealth()
+    }
+    window.addEventListener('focus', onReturn)
+    document.addEventListener('visibilitychange', onReturn)
     return () => {
+      window.removeEventListener('focus', onReturn)
+      document.removeEventListener('visibilitychange', onReturn)
       if (healthTimerRef.current) window.clearTimeout(healthTimerRef.current)
       if (metricsTimerRef.current) window.clearTimeout(metricsTimerRef.current)
     }
