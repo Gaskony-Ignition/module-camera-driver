@@ -19,6 +19,28 @@ const path = require('node:path');
 const os = require('node:os');
 const { withRig, IMAGE, is2027, modlName } = require('./rig');
 
+// A failed run keeps the gateway's own log before the rig goes (the gateway writes it to the
+// container's stdout), so a failure can be explained afterwards: it is saved to a file, and every
+// go2rtc exit the module logged (with go2rtc's last output, credentials already removed) is
+// printed here. The 2027 run of 279f253 lost two go2rtc cases this way with nothing to show why.
+function keepGatewayLog(env) {
+  try {
+    const r = spawnSync('docker', ['logs', env.container || 'camdrv-gateway'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    const log = `${r.stdout || ''}${r.stderr || ''}`;
+    const file = path.join(os.tmpdir(), `camdrv-gateway-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
+    fs.writeFileSync(file, log, { mode: 0o600 });
+    console.log(`# the gateway's log, kept for this failed run: ${file}`);
+    const lines = log.split('\n');
+    lines.forEach((l, i) => {
+      if (/go2rtc process exited unexpectedly|Restarting go2rtc|go2rtc has failed/.test(l)) {
+        for (const x of lines.slice(i, i + (/exited unexpectedly/.test(l) ? 22 : 1))) console.log(`# ${x}`);
+      }
+    });
+  } catch (e) {
+    console.log(`# the gateway's log could not be kept: ${e.message}`);
+  }
+}
+
 const SAVED = path.join(os.tmpdir(), 'camdrv-rig.json');
 const RESTARTS = 'log-restart.test.js';
 
@@ -47,7 +69,10 @@ const RESTARTS = 'log-restart.test.js';
       stdio: 'inherit',
       env: { ...process.env, CAMDRV_ENV: JSON.stringify(env) },
     });
-    if (r.status !== 0) failed = true;
+    if (r.status !== 0) {
+      failed = true;
+      keepGatewayLog(env);
+    }
   };
   if (process.env.REUSE_RIG && fs.existsSync(SAVED)) await run(JSON.parse(fs.readFileSync(SAVED, 'utf8')));
   else await withRig(run);
