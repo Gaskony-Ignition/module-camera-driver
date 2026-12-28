@@ -145,10 +145,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer paused, Live View's cells empty. While covered: the card stays until the gateway answers
   again (a network error does not take it away), live video and Live View snapshots stop (and
   start again after), the skip link is hidden and "Log In to Gateway" has the focus. A different
-  user signing in (another tab of the same browser) gets new views, none of the last user's,
-  and Live View's groups and event log kept in the browser are cleared (the grid size is kept).
+  user gets new views, none of the last user's, and Live View's groups and event log kept in the
+  browser are cleared (the grid size is kept): whether they sign in in another tab while the page
+  is open, or load the page afresh after signing in (the browser remembers whose data it holds).
   The open page checks who is signed in as soon as it is back in front, not only at its next
-  5 s check. `/health` names its caller (identity provider and user id; empty for an API token
+  5 s check; a late answer to an older check is ignored, and a return to the tab during an outage
+  does not hasten the "Unable to connect" banner. `/health` names its caller (identity provider and user id; empty for an API token
   or a security zone) for that.
 
 - go2rtc is never given up on. After five quick failures in a row the module stopped restarting

@@ -171,7 +171,8 @@ result; each Test cell starts with the file that holds it. An "uncovered" row sa
 | `/auth-status` and `/mse-player.js` open, and say nothing about cameras | HTTP API | `tests/security.test.js` "no session: GET .../auth-status answers ...", ".../mse-player.js ..." | security, real2027 |
 | `GET /auth-status` reflects the caller | HTTP API | `tests/security.test.js` "auth-status reflects the caller" | security, real2027 |
 | `GET /health` names its caller: `idp:<user id>` for each signed-in user, two users differently; `""` for an Ignition API token | HTTP API | `tests/security.test.js` "/health names its caller: each signed-in user by their own id, two users differently", "Ignition API tokens: Read lets a token view cameras ..." | security, real2027 |
-| Another user's session becoming the browser's (no sign-out between): the open Connection Browser starts its views afresh and clears Live View's per-user keys | Connection Browser | `tests/security.test.js` "Connection Browser: another user signing in in the same browser gets fresh views, none of the first user's"; `web-ui/src/App.test.tsx` "another user signing in clears what the last one left in this browser ...", "another user who signed in in another tab is noticed as soon as this tab is back ..." | security, real2027 |
+| Another user's session becoming the browser's (no sign-out between): the open Connection Browser starts its views afresh and clears Live View's per-user keys | Connection Browser | `tests/security.test.js` "Connection Browser: another user signing in in the same browser gets fresh views, none of the first user's"; `web-ui/src/App.test.tsx` "another user signing in clears what the last one left in this browser ...", "another user who signed in in another tab is noticed as soon as this tab is back ...", "a page loaded by another user (a full sign-in) clears what the last user left ...", "an answer older than one already handled is dropped ...", "returning to the tab during an outage is not a failed attempt ..." | security, real2027 |
+| The test's second gateway user (SCIM) is removed and the Administrator role restored even when the work inside fails | Test harness | `tests/security.test.js` "second-user helper: a failure inside it leaves no user behind and the Administrator role as it was" | security, real2027 |
 | `GET /snapshot` (session) returns a JPEG | HTTP API | `tests/devices.test.js` "a password with @ : / # works for RTSP ..." | devices, real2027 |
 | `GET /snapshot` (camera token) for its own camera; refused for another | HTTP API | `tests/perspective.test.js` "the token is for this component's camera only" | perspective, real2027 |
 | `GET /stream` (MSE/fMP4) | HTTP API | `tests/connection-browser.test.js` "Inline stream: Copy gateway URL and Copy direct URI ..." (the copied gateway URL answers 200 video/mp4) | connection-browser, real2027 |
@@ -323,7 +324,7 @@ gateway runs it.
 | refusal83 | `env -u IGNITION_IMAGE CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts)-ignition2027.modl" node tests/refusal.js` |
 | refusal2027 | `env IGNITION_IMAGE=inductiveautomation/ignition:2027.2.0-beta4 CAMDRV_MODL="$PWD/build/CameraDriver-$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts).modl" node tests/refusal.js` |
 
-Counts at 4.0.0 (review r15 fixes): JUnit 581 (gateway and common) plus the build's
-`testDownloadGuard`, Vitest 131 in 17 files, harness 6, real-gateway 136 across the seven suites
-(security 47; listeners 6, one of them the go2rtc restart check; perspective 26;
-connection-browser 26; log-restart 3). The r15 web commit's message said Vitest 132: it is 131.
+Counts at 4.0.0 (review r16 fixes): JUnit 581 (gateway and common) plus the build's
+`testDownloadGuard`, Vitest 134 in 17 files, harness 6, real-gateway 137 across the seven suites
+(security 48; listeners 6, one of them the go2rtc restart check; perspective 26;
+connection-browser 26; log-restart 3).
