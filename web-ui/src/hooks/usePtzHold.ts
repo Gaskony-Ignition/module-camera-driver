@@ -50,10 +50,13 @@ type HoldEvent = React.MouseEvent | React.TouchEvent
  *   camera under the second. The window losing focus (Alt-Tab) ends any hold.
  * - A pad that goes (stream closed, camera switched, view changed) while the camera may be moving
  *   sends a Stop, which drops a move still waiting.
+ * - A Stop goes to the camera the hold or the last move was for. When the pad is given another
+ *   camera during a hold (the viewer's deviceName bound to a dropdown, a script switching
+ *   cameras), the first camera is stopped at once, with the credentials it was moving with; the
+ *   Stop went to the new camera before, and the first moved until its own timeout.
  */
 export function usePtzHold(transport: PtzTransport) {
   const t = useRef(transport)
-  useEffect(() => { t.current = transport })
 
   const held = useRef<number | null>(null)
   // The button whose hold it is (its pan, tilt, zoom): only that button's release ends it.
@@ -64,13 +67,17 @@ export function usePtzHold(transport: PtzTransport) {
   const queue = useRef<Promise<void>>(Promise.resolve())
   // The last command was a move: the camera may be moving until a Stop.
   const moving = useRef(false)
+  // The Stop route of the camera the hold or the last move was for.
+  const stopFor = useRef<string | null>(null)
 
-  const post = useCallback((url: string, isMove: boolean) => {
+  // fixedHeaders: the credentials read when the command was made, not when it goes (a Stop for a
+  // camera the pad has just left: the pad's token may move to the new camera meanwhile).
+  const post = useCallback((url: string, isMove: boolean, fixedHeaders?: Promise<Record<string, string>>) => {
     const mine = ++sent.current
     moving.current = isMove
     const send = async (retry: boolean): Promise<void> => {
       if (sent.current !== mine) return
-      const headers = await t.current.headers()
+      const headers = retry && fixedHeaders ? await fixedHeaders : await t.current.headers()
       if (sent.current !== mine) return
       const response = await apiFetch(url, {
         method: 'POST', headers, timeout: PTZ_TIMEOUT_MS,
@@ -103,15 +110,27 @@ export function usePtzHold(transport: PtzTransport) {
   const move = useCallback((pan: number, tilt: number, zoom: number) => {
     clearHold()
     const url = t.current.moveUrl(pan, tilt, zoom)
+    stopFor.current = t.current.stopUrl()
     post(url, true)
     held.current = window.setInterval(() => post(url, true), PTZ_REPEAT_MS)
     holder.current = `${pan},${tilt},${zoom}`
   }, [post, clearHold])
 
-  const stop = useCallback(() => {
+  const stop = useCallback((fixedHeaders?: Promise<Record<string, string>>) => {
+    const url = (held.current !== null || moving.current) && stopFor.current ? stopFor.current : t.current.stopUrl()
     clearHold()
-    post(t.current.stopUrl(), false)
+    post(url, false, fixedHeaders)
   }, [post, clearHold])
+
+  // The latest transport for the commands to come; a new camera during a hold or a move stops the
+  // camera it was for, with the credentials it had (read now, before the new transport is in).
+  useEffect(() => {
+    const before = t.current
+    const left = (held.current !== null || moving.current) && stopFor.current !== null && transport.stopUrl() !== stopFor.current
+    const credentials = left ? Promise.resolve(before.headers()) : undefined
+    t.current = transport
+    if (left) stop(credentials)
+  })
 
   const endHold = useCallback((button?: string) => {
     if (held.current === null) return
@@ -128,6 +147,8 @@ export function usePtzHold(transport: PtzTransport) {
   useEffect(() => () => {
     if (held.current !== null || moving.current) stop()
   }, [stop])
+
+  const stopNow = useCallback(() => stop(), [stop])
 
   // Enter/Space mirror the mouse/touch hold: a native <button> is in the Tab order, but with only
   // onMouseDown/onMouseUp bound, Enter/Space did nothing at all (2.1.1).
@@ -165,5 +186,5 @@ export function usePtzHold(transport: PtzTransport) {
     }
   }
 
-  return { holdProps, stop }
+  return { holdProps, stop: stopNow }
 }

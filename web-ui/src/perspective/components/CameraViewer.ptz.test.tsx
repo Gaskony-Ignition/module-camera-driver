@@ -165,4 +165,25 @@ describe('Perspective PTZ pad', () => {
     expect(errors).toEqual(['PTZ failed (HTTP 500): camera refused'])
     expect(order()).toEqual(['stop'])
   })
+
+  it('a new camera during a hold stops the camera that was held, with its token; nothing goes to the new one', async () => {
+    const view = render(<PtzControls deviceName="CamA" holder={holder} onError={(m) => errors.push(m)} />)
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Pan right' }))
+    await advance(2_000)
+    // A binding or a script switches the viewer to another camera; its token comes later.
+    view.rerender(<PtzControls deviceName="CamB" holder={holder} onError={(m) => errors.push(m)} />)
+    holder.set({ token: 'cam-b-token', error: null })
+    await advance(0)
+    const calls = vi.mocked(apiFetch).mock.calls
+    expect(calls.map(([u]) => String(u).replace(/\?.*device=(\w+).*/, ' $1'))).toEqual([
+      '/data/camera-driver/ptz/move CamA', '/data/camera-driver/ptz/move CamA', '/data/camera-driver/ptz/stop CamA',
+    ])
+    expect(calls[2][1]?.headers).toEqual({ 'X-Camera-Token': 'cam-token' })
+    // The hold ended: no repeat, and the pad going later sends nothing more.
+    await advance(4_000)
+    view.unmount()
+    await advance(0)
+    expect(calls).toHaveLength(3)
+    holder.set({ token: 'cam-token', error: null })
+  })
 })

@@ -284,6 +284,21 @@ describe('PtzPad', () => {
       expect(order()).toEqual(['move', 'move', 'stop'])
     })
 
+    it('a new camera during a hold stops the camera that was held; nothing goes to the new one', async () => {
+      const view = render(<PtzPad deviceName="CamA" />)
+      fireEvent.mouseDown(screen.getByRole('button', { name: 'Pan right' }))
+      await advance(2_000)
+      view.rerender(<PtzPad deviceName="CamB" />)
+      await advance(0)
+      expect(vi.mocked(apiFetch).mock.calls.map(([u]) => String(u).replace(/\?.*device=(\w+).*/, ' $1'))).toEqual([
+        '/data/camera-driver/ptz/move CamA', '/data/camera-driver/ptz/move CamA', '/data/camera-driver/ptz/stop CamA',
+      ])
+      await advance(4_000)
+      view.unmount()
+      await advance(0)
+      expect(order()).toEqual(['move', 'move', 'stop'])
+    })
+
     it('a blur with no hold sends nothing', async () => {
       render(<PtzPad deviceName="Cam" />)
       const right = screen.getByRole('button', { name: 'Pan right' })

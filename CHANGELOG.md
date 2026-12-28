@@ -207,8 +207,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waits at most 15 s for the camera's turn (then 503, the camera busy) and its request at most
   15 s for the camera's answer (then 504; the command still goes, and keeps the turn until the
   camera answers or its own timeout ends it), so a hung camera holds no request threads. A
-  camera that takes longer than the device's timeout to answer a move can still carry it out
-  after a later Stop: the gateway has given up on it by then.
+  call that has still not ended after 60 s gives the turn back and is cancelled. A camera that
+  takes longer than the device's timeout to answer a move can still carry it out after a later
+  Stop: the gateway has given up on it by then.
+- ONVIF: a SOAP request is given up after three device timeouts in all, every redirect hop and
+  the answer's body included (the request is aborted). The timeouts were per read only, so a
+  camera that trickled its answer kept the request, and a PTZ command its camera's turn, for
+  ever. The module's PTZ and SOAP timer threads now stop when the module does.
 - PTZ pads (Connection Browser and Perspective Camera Viewer): commands go one at a time, each
   once the one before it has been answered or given up after 40 s, above the gateway's own
   bound of about 30 s (they were given up after 5 s in the Connection Browser, while a slow
@@ -227,6 +232,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   elsewhere: an Enter or Space hold's keyup then went to another element), when the window
   does (Alt-Tab), and on a cancelled touch (a scroll gesture, a system dialog). The 2 s repeat
   ran on and the camera kept moving until the button was pressed and released again.
+- PTZ pads: a Stop goes to the camera the hold was for. A viewer given another camera during a
+  hold (deviceName bound to a dropdown, a script) now stops the first camera at once, with that
+  camera's token; its Stop went to the new camera, and the first moved until its own timeout.
 - PTZ pads: a pad that goes while the camera may be moving (a hold, or a move
   still waiting to go out, when the stream is closed or the view changed) sends a Stop, and a
   move still waiting is dropped. It used to leave the camera moving with no pad to stop it.
