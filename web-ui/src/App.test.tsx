@@ -47,6 +47,7 @@ describe('App: a session that ends', () => {
     engine.stop.mockClear()
     healthStatus = 200
     caller = 'default:alice'
+    localStorage.clear()
     localStorage.setItem('camera-driver-active-view', 'diagnostics')
     vi.mocked(apiFetch).mockReset().mockImplementation(async (url) => {
       if (!String(url).includes('health')) return reply(200, {})
@@ -182,6 +183,82 @@ describe('App: a session that ends', () => {
     window.dispatchEvent(new Event('focus'))
     await advance(0)
     expect(mounts).toEqual({ count: 2, unmounts: 1 })
+  })
+
+  it('a page loaded by another user (a full sign-in) clears what the last user left in this browser; the same user keeps it', async () => {
+    const leftBy = (who: string) => {
+      localStorage.setItem('camera-driver-caller', who)
+      localStorage.setItem('camera-driver-grid-events', '[{"camera":"CamA","message":"Stream started"}]')
+      localStorage.setItem('camera-driver-grid-groups', '{"g1":{"name":"Yard"}}')
+      localStorage.setItem('camera-driver-grid-group', 'g1')
+      localStorage.setItem('camera-driver-grid-size', '3x3')
+    }
+    // The same user loads the page again: their data kept, the views not started again.
+    leftBy('default:alice')
+    const first = render(<App />)
+    await advance(0)
+    expect(localStorage.getItem('camera-driver-grid-events')).not.toBeNull()
+    expect(localStorage.getItem('camera-driver-grid-group')).toBe('g1')
+    expect(mounts).toEqual({ count: 1, unmounts: 0 })
+    first.unmount()
+
+    // Another user loads it: the views were made before the first answer said who it is, with the
+    // last user's data, so that data is cleared and the views start again.
+    mounts.count = 0
+    mounts.unmounts = 0
+    leftBy('default:alice')
+    caller = 'default:bob'
+    render(<App />)
+    await advance(0)
+    expect(localStorage.getItem('camera-driver-grid-events')).toBeNull()
+    expect(localStorage.getItem('camera-driver-grid-groups')).toBeNull()
+    expect(localStorage.getItem('camera-driver-grid-group')).toBeNull()
+    expect(localStorage.getItem('camera-driver-grid-size')).toBe('3x3')
+    expect(localStorage.getItem('camera-driver-caller')).toBe('default:bob')
+    expect(mounts).toEqual({ count: 2, unmounts: 1 })
+  })
+
+  it('an answer older than one already handled is dropped: the last user\'s late answer does not undo the new user\'s views', async () => {
+    render(<App />)
+    await advance(0)
+    // The timer's check, sent with alice's cookie, is held.
+    let release: () => void = () => {}
+    vi.mocked(apiFetch).mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      release = () => resolve(reply(200, { status: 'ok', version: '4.0.0', caller: 'default:alice' }))
+    }))
+    await advance(5_000)
+    // Bob signs in in another tab; this tab's return check is answered for bob.
+    caller = 'default:bob'
+    window.dispatchEvent(new Event('focus'))
+    await advance(0)
+    expect(mounts).toEqual({ count: 2, unmounts: 1 })
+    localStorage.setItem('camera-driver-grid-events', '[{"camera":"CamB","message":"Stream started"}]')
+    // Alice's late answer arrives: nothing changes.
+    release()
+    await advance(0)
+    expect(mounts).toEqual({ count: 2, unmounts: 1 })
+    expect(localStorage.getItem('camera-driver-grid-events')).not.toBeNull()
+    expect(localStorage.getItem('camera-driver-caller')).toBe('default:bob')
+    // Nor at the next check.
+    await advance(5_000)
+    expect(mounts).toEqual({ count: 2, unmounts: 1 })
+  })
+
+  it('returning to the tab during an outage is not a failed attempt: no faster back-off, no banner', async () => {
+    render(<App />)
+    await advance(0)
+    healthStatus = 'network-error'
+    await advance(5_000) // the first failed check: "connecting", the next in 10 s
+    for (let i = 0; i < 5; i++) {
+      window.dispatchEvent(new Event('focus'))
+      await advance(0)
+    }
+    expect(screen.queryByText(/Unable to connect/)).toBeNull()
+    // The checks that do count: the second (10 s on) still not the banner, the third is.
+    await advance(10_000)
+    expect(screen.queryByText(/Unable to connect/)).toBeNull()
+    await advance(20_000)
+    expect(screen.queryByText(/Unable to connect/)).toBeTruthy()
   })
 
   it('while covered: no skip link into the views, and the card\'s link has the focus', async () => {

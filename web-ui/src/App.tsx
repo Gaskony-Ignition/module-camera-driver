@@ -4,7 +4,7 @@ import { API_ENDPOINTS } from './constants/api'
 import { API } from './api/paths'
 import { apiFetch } from './utils/apiClient'
 import { forgetEngines, resumeSession, suspendSession } from './utils/session'
-import { clearPerUserData } from './constants/storage'
+import { clearPerUserData, storedCaller, storeCaller } from './constants/storage'
 import type { HealthData, MetricsData } from './types/device'
 import Sidebar from './components/Sidebar'
 import StatusBar from './components/StatusBar'
@@ -41,10 +41,21 @@ function App() {
   const metricsTimerRef = useRef<number | null>(null)
   const attemptsRef = useRef(0)
   const intervalRef = useRef(5000)
+  // Health checks can overlap (the timer's and a tab return's), and their answers can arrive out of
+  // order: one sent with the last user's cookie answered after one sent with the new user's. Each
+  // check is numbered, and an answer older than the newest one handled is dropped.
+  const sentRef = useRef(0)
+  const handledRef = useRef(0)
 
-  const checkHealth = useCallback(async () => {
+  // onReturn: a check made because the tab is back in front. Its failure during an outage is not
+  // another failed attempt: returning to the tab does not hasten the back-off or the banner.
+  const checkHealth = useCallback(async (onReturn = false) => {
+    const seq = ++sentRef.current
     try {
       const res = await apiFetch(API_ENDPOINTS.health)
+      const data: HealthData | null = res.ok ? await res.json() : null
+      if (seq < handledRef.current) return
+      handledRef.current = seq
 
       // 403: signed in, but without the gateway's Read permission; the same screen applies.
       if (res.status === 401 || res.status === 403) {
@@ -52,17 +63,21 @@ function App() {
         // Live video stops while the session has ended; it starts again after the next 200.
         suspendSession()
         intervalRef.current = 10000
-      } else if (res.ok) {
-        const data: HealthData = await res.json()
+      } else if (data) {
         const caller = data.caller ?? ''
-        if (callerRef.current !== null && caller !== callerRef.current) {
+        // The user the views (and Live View's stored data) were made for: the one this page last
+        // saw, or on its first answer the one recorded in this browser by an earlier page.
+        const last = callerRef.current ?? storedCaller()
+        if (last !== null && caller !== last) {
           // Another user: the views start again from nothing, their engines are dropped, and
           // what the last user left in this browser (Live View's groups and event log) is cleared.
+          // On a page's first answer the views have already read that data, so they too start again.
           forgetEngines()
           clearPerUserData()
           setViewsKey(k => k + 1)
         }
         callerRef.current = caller
+        storeCaller(caller)
         resumeSession()
         setHealth(data)
         setStatus('connected')
@@ -73,7 +88,9 @@ function App() {
         throw new Error(`HTTP ${res.status}`)
       }
     } catch {
-      attemptsRef.current++
+      if (seq < handledRef.current) return
+      handledRef.current = seq
+      if (!onReturn) attemptsRef.current++
       // A session that has ended stays covered until a health check is answered: a network error
       // or a 5xx says nothing about the session coming back.
       setStatus(prev => prev === 'auth_required' ? prev : attemptsRef.current > 2 ? 'disconnected' : 'connecting')
@@ -86,7 +103,7 @@ function App() {
     if (healthTimerRef.current) {
       window.clearTimeout(healthTimerRef.current)
     }
-    healthTimerRef.current = window.setTimeout(checkHealth, intervalRef.current)
+    healthTimerRef.current = window.setTimeout(() => checkHealth(), intervalRef.current)
   }, [])
 
   const fetchMetrics = useCallback(async () => {
@@ -109,7 +126,7 @@ function App() {
     // so the views are covered, or started again for another user, without waiting for the next
     // check (up to 5 s, or 30 s on an outage).
     const onReturn = () => {
-      if (document.visibilityState === 'visible') checkHealth()
+      if (document.visibilityState === 'visible') checkHealth(true)
     }
     window.addEventListener('focus', onReturn)
     document.addEventListener('visibilitychange', onReturn)

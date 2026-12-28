@@ -15,6 +15,31 @@ export const LIVE_VIEW_KEYS = {
  */
 export const PER_USER_KEYS = [LIVE_VIEW_KEYS.gridGroup, LIVE_VIEW_KEYS.gridGroups, LIVE_VIEW_KEYS.gridEvents]
 
+/**
+ * The user the per-user data above belongs to (health's `caller`), kept across page loads: a
+ * second person usually arrives by a full page load ("Log In to Gateway" is a navigation), where
+ * the page has no memory of who used it last.
+ */
+export const CALLER_KEY = 'camera-driver-caller'
+
+/** The caller the stored per-user data belongs to, or null if none is recorded. */
+export function storedCaller(): string | null {
+  try {
+    return localStorage.getItem(CALLER_KEY)
+  } catch {
+    return null
+  }
+}
+
+/** Records the caller the per-user data now belongs to. */
+export function storeCaller(caller: string): void {
+  try {
+    localStorage.setItem(CALLER_KEY, caller)
+  } catch {
+    // storage unavailable: nothing is kept for anyone
+  }
+}
+
 /** Clears the previous user's per-user data (another user has signed in). */
 export function clearPerUserData(): void {
   for (const key of PER_USER_KEYS) {
