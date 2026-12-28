@@ -32,7 +32,7 @@ test.before(async () => {
   admin = await t.login();
   page = admin.page;
   await admin.ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: t.GW });
-  for (const [n, o] of [[PTZ, { rtsp: true, rtspUrl: `rtsp://${t.ENV.rtspIp}:8554/cam1` }], [PLAIN, { rtsp: false, ip: t.ENV.otherIp }]]) {
+  for (const [n, o] of [[PTZ, { rtsp: true, rtspUrl: `rtsp://${t.ENV.rtspIp}:8554/cam1`, timeout: 10 }], [PLAIN, { rtsp: false, ip: t.ENV.otherIp }]]) {
     await t.deleteDevice(page, n);
     await t.createDevice(page, n, o);
     await t.until(async () => (await t.api(admin.ctx, 'GET', `${D}/device/${n}/status`)).json?.status === 'Running', 90000, `${n} Running`);
@@ -168,33 +168,125 @@ test('Cameras: a PTZ Stop refused for a stale CSRF token is sent again with a fr
   await inline.waitFor({ state: 'detached' });
 });
 
-// A keyboard hold whose keyup goes elsewhere: Enter held on Pan right, then focus leaves the
-// button (as Tab or a click elsewhere does) with Enter still down. The hold ends there: the
-// camera gets a Stop, and no move after it (the 2 s repeat used to run on, the camera moving
-// until the button was pressed again).
-test('Cameras: a PTZ hold with Enter ends when the button loses focus: the camera gets a Stop and no move after it', async () => {
+// Opens the PTZ camera's inline stream (its pad included) and puts the camera's log back to empty.
+async function openPad() {
   await view('Cameras');
   await card(PTZ).getByRole('button', { name: /^Stream$/ }).first().click();
   const inline = page.locator('.inline-stream-wrapper');
   await inline.waitFor({ timeout: 30000 });
   await t.camReset();
+  return inline;
+}
+async function closePad(inline) {
+  if (await inline.count()) {
+    await inline.getByRole('button', { name: 'Stop', exact: true }).click();
+    await inline.waitFor({ state: 'detached' });
+  }
+}
+// The camera's PTZ commands, in the order it took them.
+const ptzOps = async () => (await t.camLog()).log.map((e) => e.op).filter((op) => op === 'ContinuousMove' || op === 'Stop');
+
+// A keyboard hold whose keyup goes elsewhere: Enter held on Pan right, then Tab moves focus to
+// the next button with Enter still down. The hold ends there: the camera gets a Stop, and no
+// move after it (the 2 s repeat used to run on, the camera moving until the button was pressed
+// again).
+test('Cameras: a PTZ hold with Enter ends when Tab moves focus off the button: the camera gets a Stop and no move after it', async () => {
+  const inline = await openPad();
   const right = page.getByRole('button', { name: 'Pan right' });
   await right.focus();
   await page.keyboard.down('Enter');
   try {
-    await t.until(async () => (await t.camLog()).log.some((e) => e.op === 'ContinuousMove'), 10000, 'ContinuousMove');
-    await page.evaluate(() => document.activeElement && document.activeElement.blur());
-    await t.until(async () => (await t.camLog()).log.some((e) => e.op === 'Stop'), 10000, 'Stop when the button lost focus');
+    await t.until(async () => (await ptzOps()).includes('ContinuousMove'), 10000, 'ContinuousMove');
+    await page.keyboard.press('Tab');
+    assert.notStrictEqual(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-label')), 'Pan right', 'Tab left the focus on Pan right');
+    await t.until(async () => (await ptzOps()).includes('Stop'), 10000, 'Stop when Tab moved the focus');
     // Longer than two 2 s repeats: nothing more reaches the camera after its Stop.
     await t.sleep(4500);
-    const ops = (await t.camLog()).log.map((e) => e.op).filter((op) => op === 'ContinuousMove' || op === 'Stop');
+    const ops = await ptzOps();
     assert.strictEqual(ops[ops.length - 1], 'Stop', `a move reached the camera after its Stop: ${ops.join(', ')}`);
     assert.strictEqual(ops.filter((op) => op === 'Stop').length, 1, `one Stop: ${ops.join(', ')}`);
   } finally {
     await page.keyboard.up('Enter');
   }
-  await inline.getByRole('button', { name: 'Stop', exact: true }).click();
-  await inline.waitFor({ state: 'detached' });
+  await closePad(inline);
+});
+
+// A touch hold the system cancels (a scroll gesture, a system dialog): touchstart on Pan right,
+// then touchcancel. The hold ends: a Stop, and no move after it.
+test('Cameras: a PTZ touch hold that is cancelled ends: the camera gets a Stop and no move after it', async () => {
+  const inline = await openPad();
+  const right = page.getByRole('button', { name: 'Pan right' });
+  await right.dispatchEvent('touchstart');
+  await t.until(async () => (await ptzOps()).includes('ContinuousMove'), 10000, 'ContinuousMove');
+  await right.dispatchEvent('touchcancel');
+  await t.until(async () => (await ptzOps()).includes('Stop'), 10000, 'Stop on touchcancel');
+  await t.sleep(4500);
+  const ops = await ptzOps();
+  assert.strictEqual(ops[ops.length - 1], 'Stop', `a move reached the camera after its Stop: ${ops.join(', ')}`);
+  await closePad(inline);
+});
+
+// The pad goes during a hold: Enter held on Pan right, and the stream closed without the focus
+// leaving the button (a click event on the stream's Stop, as a keyboard shortcut or a script
+// would close it). The pad sends a Stop as it goes; the camera is left stopped.
+test('Cameras: closing the stream during a PTZ hold stops the camera', async () => {
+  const inline = await openPad();
+  const right = page.getByRole('button', { name: 'Pan right' });
+  await right.focus();
+  await page.keyboard.down('Enter');
+  try {
+    await t.until(async () => (await ptzOps()).includes('ContinuousMove'), 10000, 'ContinuousMove');
+    await inline.getByRole('button', { name: 'Stop', exact: true }).dispatchEvent('click');
+    await inline.waitFor({ state: 'detached' });
+    await t.until(async () => (await ptzOps()).includes('Stop'), 10000, 'Stop when the pad went');
+    await t.sleep(4500);
+    const ops = await ptzOps();
+    assert.strictEqual(ops[ops.length - 1], 'Stop', `a move reached the camera after its Stop: ${ops.join(', ')}`);
+    assert.strictEqual((await t.camLog()).moving, false, 'the camera is still moving');
+  } finally {
+    await page.keyboard.up('Enter');
+  }
+});
+
+// A short tap on a slow camera (released as soon as the move reaches the camera, as the pad's
+// first command would otherwise wait for its token and be dropped for the Stop): the camera
+// answers ContinuousMove 7 s after it arrives (more
+// than the browser's old 5 s PTZ timeout, less than the device's 10 s, the product default,
+// which the PTZ camera here is created with). The tap's Stop must
+// reach the camera after the move: it is left stopped, and nothing is reported failed. A Stop
+// that overtook the move (the browser giving up on it at 5 s and the gateway running the two
+// side by side) left the camera moving.
+test('Cameras: a short PTZ tap on a slow camera: the camera takes the move, then the Stop, and is left stopped', async () => {
+  const inline = await openPad();
+  await t.camConfig(undefined, { moveDelay: 7 });
+  try {
+    // Any failure toast while the tap runs (a toast goes after a few seconds).
+    await page.evaluate(() => {
+      window.__ptzFailed = false;
+      window.__ptzWatch = new MutationObserver(() => {
+        if (/PTZ command failed/.test(document.getElementById('camera-driver-toast-container')?.textContent || '')) window.__ptzFailed = true;
+      });
+      window.__ptzWatch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    const right = page.getByRole('button', { name: 'Pan right' });
+    await right.hover();
+    await page.mouse.down();
+    // Released as soon as the camera has the move, while it is still answering it.
+    await t.until(async () => (await ptzOps()).includes('ContinuousMove'), 10000, 'the move at the camera');
+    const atCamera = Date.now();
+    await page.mouse.up();
+    await t.until(async () => (await ptzOps()).includes('Stop'), 20000, 'the Stop at the camera');
+    // Past the move taking effect at the camera (7 s after it arrived).
+    await t.sleep(Math.max(0, atCamera + 8000 - Date.now()));
+    const log = await t.camLog();
+    assert.deepStrictEqual(log.log.map((e) => e.op).filter((op) => op === 'ContinuousMove' || op === 'Stop'), ['ContinuousMove', 'Stop']);
+    assert.strictEqual(log.moving, false, 'the move took effect after the Stop: the camera is still moving');
+    assert.strictEqual(await page.evaluate(() => window.__ptzFailed), false, 'the slow move was given up and reported failed');
+  } finally {
+    await page.evaluate(() => window.__ptzWatch && window.__ptzWatch.disconnect()).catch(() => {});
+    await t.camConfig(undefined, { moveDelay: 0 });
+  }
+  await closePad(inline);
 });
 
 test('Inline stream: Copy gateway URL and Copy direct URI copy the URLs shown, without credentials', async () => {

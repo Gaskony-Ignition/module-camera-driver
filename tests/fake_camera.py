@@ -18,6 +18,9 @@ Test controls (not part of the camera):
   POST /_reset   clears the log and puts PTZ back to 0,0,0
   POST /_config  JSON {"snapshotHost": "1.2.3.4"} makes GetSnapshotUri point at another host
                  {"ptzFault": true} answers ContinuousMove and Stop with a SOAP fault
+                 {"moveDelay": 7} makes a slow camera: ContinuousMove takes effect, and is
+                 answered, that many seconds after it arrives (Stop at once); a Stop that
+                 overtakes it leaves the camera moving
 
   fake_camera.py PORT JPEG_FILE
 
@@ -96,6 +99,10 @@ def respond(op, req, host):
     if op in ("ContinuousMove", "Stop") and STATE.get("ptzFault"):
         return None  # answered as a SOAP fault (HTTP 500), as a camera whose PTZ has failed
     if op == "ContinuousMove":
+        with LOCK:
+            delay = float(STATE.get("moveDelay") or 0)
+        if delay > 0:
+            threading.Event().wait(delay)
         m = re.search(r'PanTilt x="([-\d.eE]+)" y="([-\d.eE]+)"', req); z = re.search(r'Zoom x="([-\d.eE]+)"', req)
         with LOCK:
             STATE["moving"] = True
@@ -168,7 +175,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0); req = self.rfile.read(n).decode("utf-8", "replace")
         if self.path == "/_reset":
-            with LOCK: STATE.update(pan=0.0, tilt=0.0, zoom=0.0, moving=False, log=[], snapshotHost=None, ptzFault=False)
+            with LOCK: STATE.update(pan=0.0, tilt=0.0, zoom=0.0, moving=False, log=[], snapshotHost=None, ptzFault=False, moveDelay=0)
             return self.send(200, b"{}", "application/json")
         if self.path == "/_config":
             with LOCK: STATE.update(json.loads(req or "{}"))

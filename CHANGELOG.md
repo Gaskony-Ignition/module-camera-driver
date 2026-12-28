@@ -196,14 +196,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   restart or a new sign-in) is sent once more with a fresh token, as the log panel does. A
   Stop on release used to be lost with a "PTZ command failed (HTTP 403)" toast, and the camera
   kept moving until its own timeout.
+- PTZ: a camera's PTZ commands now reach it one at a time, in the order they came. The gateway
+  ran each request on its own thread with its own call to the camera, so a short tap's Stop,
+  sent while the move was still being answered, could reach the camera first, and the camera
+  then moved until the move's own 5 s timeout. The gateway now takes a camera's moves and stops
+  one at a time, first come first served, whoever sends them (two tabs, a Perspective component,
+  the Connection Browser). A camera that takes longer than the device's timeout to answer a
+  move can still carry it out after a later Stop: the gateway has given up on it by then.
 - Connection Browser PTZ pad: commands go one at a time, each once the one before it has been
-  answered. The gateway runs each request on its own thread with its own call to the camera, so
-  a short tap's Stop, sent while the move was still in flight, could reach the camera first,
-  and the camera then moved until its own 5 s timeout. A command waiting its turn is dropped if
-  a newer one has been sent (checked once its token has come, just before it goes), so a held
-  button's queued repeats do not pile up and a Stop pressed while a move still waits goes out
-  alone.
-- Connection Browser PTZ pad: a hold now also ends when the button loses focus (Tab, a click
+  answered or given up after 40 s (they were given up after 5 s, while a slow camera's move
+  was still being sent, and reported failed). A command waiting its turn is dropped if a newer
+  one has been sent (checked once its token has come, just before it goes), so a held button's
+  queued repeats do not pile up and a Stop pressed while a move still waits goes out alone.
+- Connection Browser PTZ pad: only the holding button's release ends a hold. With Pan right
+  held and Tilt up touched by a second finger, lifting the first finger stopped the camera with
+  the second still on Tilt up. A window blur and closing the pad still end any hold.
+- Connection Browser PTZ pad: a hold now also ends when its button loses focus (Tab, a click
   elsewhere: an Enter or Space hold's keyup then went to another element), when the window
   does (Alt-Tab), and on a cancelled touch (a scroll gesture, a system dialog). The 2 s repeat
   ran on and the camera kept moving until the button was pressed and released again.

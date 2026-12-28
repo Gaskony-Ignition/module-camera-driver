@@ -249,6 +249,20 @@ class PtzHandlerTest {
 
     // ---- one PTZ command at a time per camera ------------------------------
 
+    private java.util.concurrent.Callable<Void> move(RequestContext ctx, HttpServletResponse res) {
+        return () -> {
+            handler.handleMove(ctx, res);
+            return null;
+        };
+    }
+
+    private java.util.concurrent.Callable<Void> stop(RequestContext ctx, HttpServletResponse res) {
+        return () -> {
+            handler.handleStop(ctx, res);
+            return null;
+        };
+    }
+
     /**
      * A Stop that arrives while the camera is still answering a move (a slow camera; the browser
      * may have given up on the move after its own timeout) reaches the camera only after the move
@@ -271,9 +285,9 @@ class PtzHandlerTest {
 
         ExecutorService gatewayThreads = Executors.newFixedThreadPool(2);
         try {
-            Future<?> move = gatewayThreads.submit(() -> { handler.handleMove(requestContext, response); return null; });
+            Future<?> move = gatewayThreads.submit(move(requestContext, response));
             assertThat(moveAtCamera.await(5, TimeUnit.SECONDS)).isTrue();
-            Future<?> stop = gatewayThreads.submit(() -> { handler.handleStop(requestContext, response); return null; });
+            Future<?> stop = gatewayThreads.submit(stop(requestContext, response));
             // The Stop's request is in; it waits while the camera is still answering the move.
             Thread.sleep(300);
             assertThat(camera).containsExactly("move:start");
@@ -321,9 +335,9 @@ class PtzHandlerTest {
 
         ExecutorService gatewayThreads = Executors.newFixedThreadPool(2);
         try {
-            Future<?> move = gatewayThreads.submit(() -> { handler.handleMove(requestContext, response); return null; });
+            Future<?> move = gatewayThreads.submit(move(requestContext, response));
             assertThat(moveAtCamera.await(5, TimeUnit.SECONDS)).isTrue();
-            gatewayThreads.submit(() -> { handler.handleStop(otherContext, otherResponse); return null; }).get(5, TimeUnit.SECONDS);
+            gatewayThreads.submit(stop(otherContext, otherResponse)).get(5, TimeUnit.SECONDS);
             verify(otherClient).ptzStop(PROFILE);
             assertThat(move.isDone()).isFalse();
             cameraAnswers.countDown();
