@@ -72,8 +72,15 @@ public class Go2RtcManager {
      * When absent, candidates are auto-detected from local network interfaces.
      */
     private static final String WEBRTC_CANDIDATES_FILENAME = "webrtc-candidates.txt";
+    /** Quick failures in a row after which the back-off stops growing and an error is logged. */
     private static final int MAX_RESTART_ATTEMPTS = 5;
     private static final long BASE_RESTART_DELAY_MS = 2000;
+    /**
+     * The longest wait between restarts: the base times 2^5 (64 s in production). go2rtc is never
+     * given up on: it used to stay down after five quick failures until the module restarted, so
+     * one bad minute (a port still held, the host out of memory) left every camera without video.
+     */
+    static final int MAX_BACKOFF_DOUBLINGS = 5;
     private static final int HTTP_TIMEOUT_MS = 5000;
     /** Lines of go2rtc's output kept for the warning logged when it exits by itself. */
     private static final int OUTPUT_TAIL_LINES = 20;
@@ -88,8 +95,8 @@ public class Go2RtcManager {
     /**
      * A process must stay alive at least this long before it is considered
      * "stable" and the restart counter is reset.  Crashes within this window
-     * accumulate toward MAX_RESTART_ATTEMPTS so that a fast crash loop is
-     * detected and halted rather than repeating indefinitely.
+     * accumulate, so a fast crash loop backs off (up to MAX_BACKOFF_DOUBLINGS) rather than
+     * relaunching every 2 s.
      */
     private static final long STABILITY_THRESHOLD_MS = 60_000;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
@@ -420,13 +427,12 @@ public class Go2RtcManager {
                 }
 
                 int attempts = restartCount.incrementAndGet();
-                if (attempts > MAX_RESTART_ATTEMPTS) {
-                    logger.error("go2rtc exceeded max restart attempts ({}), giving up", MAX_RESTART_ATTEMPTS);
-                    return;
+                long delay = restartBaseDelayMs * (1L << Math.min(attempts - 1, MAX_BACKOFF_DOUBLINGS));
+                if (attempts == MAX_RESTART_ATTEMPTS + 1) {
+                    logger.error("go2rtc has failed {} times in a row; it is still restarted, every {} ms at most",
+                        MAX_RESTART_ATTEMPTS, restartBaseDelayMs << MAX_BACKOFF_DOUBLINGS);
                 }
-
-                long delay = restartBaseDelayMs * (long) Math.pow(2, attempts - 1);
-                logger.info("Restarting go2rtc in {}ms (attempt {}/{})", delay, attempts, MAX_RESTART_ATTEMPTS);
+                logger.info("Restarting go2rtc in {}ms (attempt {})", delay, attempts);
                 Thread.sleep(delay);
 
                 // On success this replaces `process`, which the loop then waits on; on failure

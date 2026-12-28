@@ -138,6 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- go2rtc is never given up on. After five quick failures in a row the module stopped restarting
+  it until the module itself restarted, leaving every camera without video, with nothing in the
+  Gateway Config UI to say so. It is now restarted after each exit, the wait doubling from 2 s
+  to at most 64 s, and an error is logged once after the fifth failure in a row.
+
 - Diagnostics log: each line is shown once, and the level filter shows only that level. Each
   10 s refresh fetched again the lines already shown, so the panel listed them several times and
   the ERROR / WARN / INFO / DEBUG filters left other levels' lines on screen. The panel now

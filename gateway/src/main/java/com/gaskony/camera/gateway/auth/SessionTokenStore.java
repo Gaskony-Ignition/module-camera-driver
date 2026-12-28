@@ -21,8 +21,11 @@ import java.util.function.BooleanSupplier;
  * as {@code X-Camera-Token}. A token is deliberately narrow:</p>
  * <ul>
  *   <li><b>Owner-bound.</b> It belongs to one component instance (its delegate). When the
- *       component goes away (view closed, page navigated, session ended) the delegate revokes
- *       every token it minted.</li>
+ *       component goes away (view closed, page navigated, session ended) or asks for a new token
+ *       (another camera), the delegate revokes every token it minted, except that a PTZ token may
+ *       still stop its own camera(s) for {@link #STOP_GRACE_MS} (45 s) and do nothing else, so a
+ *       Stop its pad still has queued reaches the camera it leaves. A later revocation neither
+ *       ends nor lengthens that.</li>
  *   <li><b>Session-bound.</b> It carries a check of the Perspective session it was minted in;
  *       once that session is no longer authenticated (logged out, timed out), the token stops
  *       working immediately, before it expires.</li>

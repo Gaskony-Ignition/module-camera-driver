@@ -88,6 +88,29 @@ class Go2RtcMonitorTest {
         assertThat(fakes()).as("processes after stop").isEmpty();
     }
 
+    /**
+     * go2rtc that fails seven times in a row (more than the five quick failures after which the
+     * module used to give up for good, leaving every camera without video until the module
+     * restarted) and then stays up: it is restarted each time, and runs.
+     */
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void failingManyTimesInARow_isStillRestarted_untilItRuns() throws Exception {
+        Path count = dir.resolve("launches");
+        Path bin = dir.resolve("go2rtc-flaky");
+        Files.writeString(bin, "#!/bin/sh\nn=$(cat " + count + " 2>/dev/null || echo 0); n=$((n+1)); echo $n > " + count + "\n"
+            + "if [ $n -le 7 ]; then echo \"fake go2rtc failing ($n)\"; exit 1; fi\nexec sleep " + MARK + "\n");
+        Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwx------"));
+        manager.setForTest(bin, 20);
+        manager.startProcess(dir.resolve("go2rtc.yaml"));
+        // Seven failures: back-off 20 ms doubling, capped at 640 ms, and 1 s settle per launch.
+        waitFor(() -> !fakes().isEmpty(), 30_000);
+        assertThat(Files.readString(count).trim()).isEqualTo("8");
+        assertThat(fakes()).as("go2rtc running after seven failures in a row").hasSize(1);
+        assertThat(manager.monitorCount()).isEqualTo(1);
+        manager.stop();
+    }
+
     @Test
     void outputTail_keepsTheLastLines_andAPanicsMessage() {
         Go2RtcManager.OutputTail tail = new Go2RtcManager.OutputTail(20);

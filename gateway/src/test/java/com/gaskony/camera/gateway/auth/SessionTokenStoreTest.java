@@ -149,4 +149,25 @@ class SessionTokenStoreTest {
         assertThat(SessionTokenStore.allows(with(b), "B", SessionTokenStore.Scope.STOP)).isTrue();
         assertThat(SessionTokenStore.allows(with(a), "A", SessionTokenStore.Scope.PTZ)).isFalse();
     }
+
+    /**
+     * The grace cannot be renewed: a second revocation with a longer grace leaves the first
+     * grace's end as it was, so a kept, given-up token cannot be kept alive by revoking again.
+     */
+    @Test
+    void revokeOwner_Again_DoesNotRenewTheStopGrace() throws Exception {
+        Object owner = new Object();
+        String a = SessionTokenStore.mint(owner, Set.of("A"), true, () -> true);
+        SessionTokenStore.revokeOwner(owner, 100);
+        Thread.sleep(60);
+        SessionTokenStore.revokeOwner(owner, 10_000);
+        Thread.sleep(60);
+        assertThat(SessionTokenStore.allows(with(a), "A", SessionTokenStore.Scope.STOP)).isFalse();
+    }
+
+    /** The stop grace is the documented 45 s (SECURITY.md): the pad's 40 s wait for a move, and 5 s. */
+    @Test
+    void stopGrace_IsTheDocumented45Seconds() {
+        assertThat(SessionTokenStore.STOP_GRACE_MS).isEqualTo(45_000L);
+    }
 }

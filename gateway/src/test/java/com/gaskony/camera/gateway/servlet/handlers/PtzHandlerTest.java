@@ -619,7 +619,6 @@ class PtzHandlerTest {
         }
     }
 
-    /** A call's hold timer goes when the call ends: a hold's moves do not queue a timer each. */
     /**
      * The race: the call ends, gives the turn back and finds no timer to cancel, before its hold
      * timer is set; and its task is not yet marked done when the timer's check runs. The timer
@@ -655,6 +654,7 @@ class PtzHandlerTest {
         }
     }
 
+    /** A call's hold timer goes when the call ends: a hold's moves do not queue a timer each. */
     @Test
     void holdTimer_IsCancelledWhenTheCallEnds() throws Exception {
         for (int i = 0; i < 5; i++) {

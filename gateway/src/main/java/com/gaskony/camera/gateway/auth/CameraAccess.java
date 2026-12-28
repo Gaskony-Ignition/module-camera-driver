@@ -21,7 +21,8 @@ import java.util.List;
  *
  * <ul>
  *   <li>{@link #VIEW_CAMERA}: snapshot, stream, WebRTC, PTZ status, one device's status.</li>
- *   <li>{@link #CONTROL_CAMERA}: PTZ move and stop.</li>
+ *   <li>{@link #CONTROL_CAMERA}: PTZ move.</li>
+ *   <li>{@link #STOP_CAMERA}: PTZ stop (also a PTZ token its component has just given up).</li>
  *   <li>{@link #GATEWAY_READ}: the device list, health, diagnostics, metrics, the pages.</li>
  *   <li>{@link #ADMIN}: the module log.</li>
  * </ul>
