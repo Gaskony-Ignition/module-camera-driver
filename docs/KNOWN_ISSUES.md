@@ -1,6 +1,22 @@
 # Known issues
 
-No open issues recorded.
+## Open
+
+### Connection Browser: a tab can stop saving Live View changes until it is reloaded (4.0.0)
+
+The browser records whose Live View data it holds (a SHA-256 of the user). A Connection Browser tab
+writes Live View's groups, chosen group and event log only while that record names the tab's own
+user. If another tab records a different user, this tab asks the gateway again: at once, then three
+times at 1 s, then at its usual 5 s interval. Since all tabs share one session cookie, this normally
+ends when the tab finds the other user too, or another tab records this user again.
+
+The record can stay stale, though. For example, a tab that recorded another user was closed, and
+then the first user's session returned. The first user's tab then keeps working, but its Live View
+changes (groups, the chosen group, new events) last only while that page is open. They are not
+saved for the next load.
+
+**Workaround:** reload the page. A fresh load treats the stale record as a change of user: it
+clears the Live View data held for the other user, records the current one, and saving works again.
 
 ## Resolved
 

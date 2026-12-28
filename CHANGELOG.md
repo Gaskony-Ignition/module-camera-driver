@@ -345,6 +345,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- Known issue (docs/KNOWN_ISSUES.md): a Connection Browser tab whose record of the browser's user
+  stays someone else's (that tab closed, then this user's session back) keeps working but stops
+  saving Live View changes; reloading the page fixes it.
 - README web screenshots recaptured at 1366 x 640 (the laptop size) on a throwaway 8.3.10
   gateway with synthetic cameras.
 - docs/TESTING.md: the Camera Grid browser-write test, and the 1366 x 640 capture size.
