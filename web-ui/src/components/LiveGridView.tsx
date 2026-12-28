@@ -6,7 +6,8 @@ import GridGroupModal from './GridGroupModal'
 import { apiGet } from '../utils/apiClient'
 import { API_ENDPOINTS } from '../constants/api'
 import type { Device, DevicesResponse, GridEvent } from '../types/device'
-import { LIVE_VIEW_KEYS } from '../constants/storage'
+// Per-user keys are written through writePerUser: not once another user's data is stored here.
+import { LIVE_VIEW_KEYS, writePerUser } from '../constants/storage'
 import './LiveGridView.css'
 
 type GridSize = '1x1' | '2x2' | '3x3' | '4x4'
@@ -124,7 +125,7 @@ function LiveGridView() {
           assignments,
         },
       }
-      localStorage.setItem(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
+      writePerUser(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
       return updated
     })
   }, [activeGroup])
@@ -186,14 +187,14 @@ function LiveGridView() {
 
   const switchGroup = useCallback((groupId: string) => {
     setActiveGroup(groupId)
-    localStorage.setItem(STORAGE_KEYS.gridGroup, groupId)
+    writePerUser(STORAGE_KEYS.gridGroup, groupId)
   }, [])
 
   const createGroup = useCallback((name: string) => {
     const id = `group-${Date.now()}`
     setGroups(prev => {
       const updated = { ...prev, [id]: { name, assignments: {} } }
-      localStorage.setItem(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
+      writePerUser(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
       return updated
     })
     switchGroup(id)
@@ -204,7 +205,7 @@ function LiveGridView() {
     setGroups(prev => {
       if (!prev[id]) return prev
       const updated = { ...prev, [id]: { ...prev[id], name } }
-      localStorage.setItem(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
+      writePerUser(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
       return updated
     })
   }, [])
@@ -213,7 +214,7 @@ function LiveGridView() {
     setGroups(prev => {
       const updated = { ...prev }
       delete updated[id]
-      localStorage.setItem(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
+      writePerUser(STORAGE_KEYS.gridGroups, JSON.stringify(updated))
       return updated
     })
     // Deleting the group on screen falls back to All Cameras rather than an empty grid.
@@ -284,7 +285,7 @@ function LiveGridView() {
     }
     setEvents(prev => {
       const updated = [newEvent, ...prev].slice(0, GRID_MAX_EVENTS)
-      localStorage.setItem(STORAGE_KEYS.gridEvents, JSON.stringify(updated))
+      writePerUser(STORAGE_KEYS.gridEvents, JSON.stringify(updated))
       return updated
     })
   }, [])
@@ -292,7 +293,7 @@ function LiveGridView() {
   const handleCellEvent = useCallback((event: GridEvent) => {
     setEvents(prev => {
       const updated = [event, ...prev].slice(0, GRID_MAX_EVENTS)
-      localStorage.setItem(STORAGE_KEYS.gridEvents, JSON.stringify(updated))
+      writePerUser(STORAGE_KEYS.gridEvents, JSON.stringify(updated))
       return updated
     })
   }, [])

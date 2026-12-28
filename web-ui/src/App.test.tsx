@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import App from './App'
 import { apiFetch } from './utils/apiClient'
 import { resetSessionForTest, trackEngine, trackedForTest } from './utils/session'
+import { callerTag, setViewsOwner } from './constants/storage'
 
 vi.mock('./utils/apiClient', () => ({ apiFetch: vi.fn() }))
 const mounts = { count: 0, unmounts: 0 }
@@ -48,6 +49,7 @@ describe('App: a session that ends', () => {
     healthStatus = 200
     caller = 'default:alice'
     localStorage.clear()
+    setViewsOwner(null)
     localStorage.setItem('camera-driver-active-view', 'diagnostics')
     vi.mocked(apiFetch).mockReset().mockImplementation(async (url) => {
       if (!String(url).includes('health')) return reply(200, {})
@@ -193,8 +195,8 @@ describe('App: a session that ends', () => {
       localStorage.setItem('camera-driver-grid-group', 'g1')
       localStorage.setItem('camera-driver-grid-size', '3x3')
     }
-    // The same user loads the page again: their data kept, the views not started again.
-    leftBy('default:alice')
+    // The same user loads the page again: their data kept, the views made once.
+    leftBy(callerTag('default:alice'))
     const first = render(<App />)
     await advance(0)
     expect(localStorage.getItem('camera-driver-grid-events')).not.toBeNull()
@@ -202,11 +204,11 @@ describe('App: a session that ends', () => {
     expect(mounts).toEqual({ count: 1, unmounts: 0 })
     first.unmount()
 
-    // Another user loads it: the views were made before the first answer said who it is, with the
-    // last user's data, so that data is cleared and the views start again.
+    // Another user loads it: the views wait for the first answer, so they are made once, after the
+    // last user's data is cleared.
     mounts.count = 0
     mounts.unmounts = 0
-    leftBy('default:alice')
+    leftBy(callerTag('default:alice'))
     caller = 'default:bob'
     render(<App />)
     await advance(0)
@@ -214,8 +216,92 @@ describe('App: a session that ends', () => {
     expect(localStorage.getItem('camera-driver-grid-groups')).toBeNull()
     expect(localStorage.getItem('camera-driver-grid-group')).toBeNull()
     expect(localStorage.getItem('camera-driver-grid-size')).toBe('3x3')
-    expect(localStorage.getItem('camera-driver-caller')).toBe('default:bob')
+    expect(localStorage.getItem('camera-driver-caller')).toBe(callerTag('default:bob'))
+    expect(mounts).toEqual({ count: 1, unmounts: 0 })
+  })
+
+  it('the browser keeps only a SHA-256 of who used the page, not their identity provider and id', async () => {
+    render(<App />)
+    await advance(0)
+    const kept = localStorage.getItem('camera-driver-caller')
+    // The reference digest from WebCrypto, which the test runtime has (a plain-http page does not).
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('default:alice'))
+    expect(kept).toBe(Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join(''))
+    expect(Object.values({ ...localStorage }).join('|')).not.toContain('alice')
+  })
+
+  it('a page with someone\'s data stored shows no view until the first answer says who this is; with nothing stored it does not wait', async () => {
+    // Nothing stored: the view is there at once.
+    const first = render(<App />)
+    expect(screen.queryByTestId('diagnostics')).toBeTruthy()
+    first.unmount()
+    await advance(0)
+
+    // Alice's data stored, Bob's page: no view (nothing of hers) until the answer, then Bob's.
+    mounts.count = 0
+    mounts.unmounts = 0
+    localStorage.setItem('camera-driver-caller', callerTag('default:alice'))
+    localStorage.setItem('camera-driver-grid-events', '[{"camera":"CamA","message":"Stream started"}]')
+    caller = 'default:bob'
+    render(<App />)
+    expect(screen.queryByTestId('diagnostics')).toBeNull()
+    expect(screen.getByText('Connecting…')).toBeTruthy()
+    await advance(0)
+    expect(screen.queryByTestId('diagnostics')).toBeTruthy()
+    expect(localStorage.getItem('camera-driver-grid-events')).toBeNull()
+    expect(mounts).toEqual({ count: 1, unmounts: 0 })
+  })
+
+  it('another tab recording a different user is acted on at once, without clearing what that tab already kept for its user', async () => {
+    render(<App />)
+    await advance(0)
+    expect(mounts.count).toBe(1)
+    // Bob signs in in another tab, which clears Alice's data, records Bob and saves his own events.
+    caller = 'default:bob'
+    localStorage.setItem('camera-driver-caller', callerTag('default:bob'))
+    localStorage.setItem('camera-driver-grid-events', '[{"camera":"CamB","message":"Bob\'s"}]')
+    await advance(1_000)
+    expect(mounts.count).toBe(1)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'camera-driver-caller' }))
+    await advance(0)
     expect(mounts).toEqual({ count: 2, unmounts: 1 })
+    expect(localStorage.getItem('camera-driver-grid-events')).toContain('Bob')
+  })
+
+  it('returning to the tab every 4 s during an outage does not hold back the banner: it shows by the third timed check, at 35 s', async () => {
+    render(<App />)
+    await advance(0)
+    healthStatus = 'network-error'
+    // Timed checks fail at 5 s, 15 s and 35 s; the third shows the banner.
+    let t = 0
+    while (t < 36_000) {
+      await advance(4_000)
+      t += 4_000
+      window.dispatchEvent(new Event('focus'))
+      await advance(0)
+      if (t < 32_000) expect(screen.queryByText(/Unable to connect/)).toBeNull()
+    }
+    expect(screen.queryByText(/Unable to connect/)).toBeTruthy()
+  })
+
+  it('a failure older than an answer already handled is dropped: it neither counts nor delays the next check', async () => {
+    render(<App />)
+    await advance(0)
+    const healthCalls = () => vi.mocked(apiFetch).mock.calls.filter(([u]) => String(u).includes('health')).length
+    // The timer's check (at 5 s) is held, to fail later.
+    let fail: () => void = () => {}
+    vi.mocked(apiFetch).mockImplementationOnce(() => new Promise<Response>((_resolve, reject) => {
+      fail = () => reject(new TypeError('Failed to fetch'))
+    }))
+    await advance(5_000)
+    // A tab return is answered first: the next timed check is due 5 s on.
+    window.dispatchEvent(new Event('focus'))
+    await advance(0)
+    const before = healthCalls()
+    fail()
+    await advance(0)
+    await advance(5_000)
+    expect(healthCalls()).toBe(before + 1)
   })
 
   it('an answer older than one already handled is dropped: the last user\'s late answer does not undo the new user\'s views', async () => {
@@ -238,7 +324,7 @@ describe('App: a session that ends', () => {
     await advance(0)
     expect(mounts).toEqual({ count: 2, unmounts: 1 })
     expect(localStorage.getItem('camera-driver-grid-events')).not.toBeNull()
-    expect(localStorage.getItem('camera-driver-caller')).toBe('default:bob')
+    expect(localStorage.getItem('camera-driver-caller')).toBe(callerTag('default:bob'))
     // Nor at the next check.
     await advance(5_000)
     expect(mounts).toEqual({ count: 2, unmounts: 1 })

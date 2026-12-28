@@ -4,7 +4,7 @@ import { API_ENDPOINTS } from './constants/api'
 import { API } from './api/paths'
 import { apiFetch } from './utils/apiClient'
 import { forgetEngines, resumeSession, suspendSession } from './utils/session'
-import { clearPerUserData, storedCaller, storeCaller } from './constants/storage'
+import { CALLER_KEY, callerTag, clearPerUserData, setViewsOwner, storedCaller, storeCaller } from './constants/storage'
 import type { HealthData, MetricsData } from './types/device'
 import Sidebar from './components/Sidebar'
 import StatusBar from './components/StatusBar'
@@ -28,10 +28,15 @@ function App() {
   // view as it was (the Diagnostics log's place and pause, Live View's cells). Unmounting them
   // made every view start again from nothing once the session was back.
   const [wasConnected, setWasConnected] = useState(false)
-  // The user the views were built for (health's `caller`). Someone else signing in, in another tab
-  // of this browser, gets new views: none of the last user's (a log that needs Write, say).
+  // The user the views were built for (health's `caller`, by its tag: a SHA-256). Someone else
+  // signing in, in another tab of this browser, gets new views: none of the last user's (a log
+  // that needs Write, say).
   const callerRef = useRef<string | null>(null)
   const [viewsKey, setViewsKey] = useState(0)
+  // When this browser holds someone's Live View data, the views wait for the first answer: they
+  // would otherwise show the last user's groups and events (and start their cameras) to whoever
+  // this is, until that answer. With nothing stored, nothing of anyone's can show, so they don't.
+  const [held, setHeld] = useState(() => storedCaller() !== null)
   const cardLinkRef = useRef<HTMLAnchorElement>(null)
   const [activeView, setActiveView] = useState<string>(() => {
     const stored = localStorage.getItem(STORAGE_KEY) || 'dashboard'
@@ -47,8 +52,9 @@ function App() {
   const sentRef = useRef(0)
   const handledRef = useRef(0)
 
-  // onReturn: a check made because the tab is back in front. Its failure during an outage is not
-  // another failed attempt: returning to the tab does not hasten the back-off or the banner.
+  // onReturn: a check made because the tab is back in front (or another tab changed the user). It
+  // is extra: its failure during an outage is not another failed attempt, and it leaves a pending
+  // timed check where it is, so returning to the tab neither hastens nor postpones the banner.
   const checkHealth = useCallback(async (onReturn = false) => {
     const seq = ++sentRef.current
     try {
@@ -64,20 +70,23 @@ function App() {
         suspendSession()
         intervalRef.current = 10000
       } else if (data) {
-        const caller = data.caller ?? ''
+        const tag = callerTag(data.caller ?? '')
+        const stored = storedCaller()
         // The user the views (and Live View's stored data) were made for: the one this page last
         // saw, or on its first answer the one recorded in this browser by an earlier page.
-        const last = callerRef.current ?? storedCaller()
-        if (last !== null && caller !== last) {
-          // Another user: the views start again from nothing, their engines are dropped, and
-          // what the last user left in this browser (Live View's groups and event log) is cleared.
-          // On a page's first answer the views have already read that data, so they too start again.
+        const last = callerRef.current ?? stored
+        if (last !== null && tag !== last) {
+          // Another user: the views start again from nothing and their engines are dropped. What
+          // the last user left in this browser (Live View's groups and event log) is cleared,
+          // unless another tab has already done so for this user (it may hold their own by now).
           forgetEngines()
-          clearPerUserData()
+          if (stored !== tag) clearPerUserData()
           setViewsKey(k => k + 1)
         }
-        callerRef.current = caller
-        storeCaller(caller)
+        callerRef.current = tag
+        storeCaller(tag)
+        setViewsOwner(tag)
+        setHeld(false)
         resumeSession()
         setHealth(data)
         setStatus('connected')
@@ -100,10 +109,16 @@ function App() {
       intervalRef.current = Math.min(5000 * Math.pow(2, attemptsRef.current), 30000)
     }
 
-    if (healthTimerRef.current) {
+    // An extra check leaves a pending timed one alone; it sets one only if none is pending (the
+    // timed check is in flight, its answer still to come).
+    if (onReturn && healthTimerRef.current !== null) return
+    if (healthTimerRef.current !== null) {
       window.clearTimeout(healthTimerRef.current)
     }
-    healthTimerRef.current = window.setTimeout(() => checkHealth(), intervalRef.current)
+    healthTimerRef.current = window.setTimeout(() => {
+      healthTimerRef.current = null
+      checkHealth()
+    }, intervalRef.current)
   }, [])
 
   const fetchMetrics = useCallback(async () => {
@@ -128,11 +143,18 @@ function App() {
     const onReturn = () => {
       if (document.visibilityState === 'visible') checkHealth(true)
     }
+    // Another tab recorded a different user (or cleared storage): ask at once, even in the
+    // background, so this tab stops treating the stored data as its user's.
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === CALLER_KEY || e.key === null) checkHealth(true)
+    }
     window.addEventListener('focus', onReturn)
     document.addEventListener('visibilitychange', onReturn)
+    window.addEventListener('storage', onStorage)
     return () => {
       window.removeEventListener('focus', onReturn)
       document.removeEventListener('visibilitychange', onReturn)
+      window.removeEventListener('storage', onStorage)
       if (healthTimerRef.current) window.clearTimeout(healthTimerRef.current)
       if (metricsTimerRef.current) window.clearTimeout(metricsTimerRef.current)
     }
@@ -185,6 +207,9 @@ function App() {
   }
 
   const renderActiveView = () => {
+    if (held) {
+      return <div className="views-held" role="status">Connecting…</div>
+    }
     switch (activeView) {
       case 'cameras':
         return <CamerasView onViewChange={handleViewChange} />

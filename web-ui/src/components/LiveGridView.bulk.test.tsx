@@ -14,6 +14,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import LiveGridView from './LiveGridView'
 import { apiGet } from '../utils/apiClient'
 import type { Device } from '../types/device'
+import { callerTag, setViewsOwner } from '../constants/storage'
 
 const engineInstances: Array<{ start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }> = []
 
@@ -325,5 +326,31 @@ describe('LiveGridView effective assignments (default group auto-fill)', () => {
       expect(container.querySelectorAll('.grid-overlay-name')).toHaveLength(0)
     })
     expect(screen.getByText('Select a camera')).toBeInTheDocument()
+  })
+})
+
+describe('LiveGridView: the per-user keys, once another user\'s data is stored here', () => {
+  beforeEach(() => {
+    engineInstances.length = 0
+    localStorage.clear()
+  })
+
+  it('writes its events while the stored data is its own user\'s, and stops once another tab records someone else', async () => {
+    localStorage.setItem('camera-driver-caller', callerTag('default:alice'))
+    setViewsOwner(callerTag('default:alice'))
+    render(<LiveGridView />)
+    await waitFor(() => {
+      expect(screen.getAllByText('CamA').length).toBeGreaterThan(0)
+    })
+    fireEvent.click(screen.getByRole('button', { name: /stream all/i }))
+    expect(localStorage.getItem('camera-driver-grid-events')).toContain('Stream All requested')
+
+    // Bob signs in in another tab: it clears the keys and records Bob. This tab, still Alice's
+    // until its next check, writes nothing more of hers.
+    localStorage.removeItem('camera-driver-grid-events')
+    localStorage.setItem('camera-driver-caller', callerTag('default:bob'))
+    fireEvent.click(screen.getByRole('button', { name: /stop all/i }))
+    expect(localStorage.getItem('camera-driver-grid-events')).toBeNull()
+    setViewsOwner(null)
   })
 })
