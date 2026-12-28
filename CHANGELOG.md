@@ -138,6 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Connection Browser: a session that ends while the page is open (a gateway restart, a
+  sign-out elsewhere) now covers the views with the sign-in card and keeps them as they were.
+  The page used to swap its views for the card, so signing in again started every view from
+  nothing: the Diagnostics log at the newest lines and no longer paused, Live View's cells empty.
+
 - go2rtc is never given up on. After five quick failures in a row the module stopped restarting
   it until the module itself restarted, leaving every camera without video, with nothing in the
   Gateway Config UI to say so. It is now restarted after each exit, the wait doubling from 2 s

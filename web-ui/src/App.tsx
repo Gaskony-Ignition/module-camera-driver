@@ -21,6 +21,11 @@ function App() {
   const [status, setStatus] = useState<ConnectionStatus>('connecting')
   const [health, setHealth] = useState<HealthData | null>(null)
   const [metrics, setMetrics] = useState<MetricsData | null>(null)
+  // Connected at least once: a session that ends after that (a gateway restart, a sign-out)
+  // covers the views with the sign-in card but keeps them mounted, so signing in again finds each
+  // view as it was (the Diagnostics log's place and pause, Live View's cells). Unmounting them
+  // made every view start again from nothing once the session was back.
+  const [wasConnected, setWasConnected] = useState(false)
   const [activeView, setActiveView] = useState<string>(() => {
     const stored = localStorage.getItem(STORAGE_KEY) || 'dashboard'
     return stored === 'logs' ? 'diagnostics' : stored
@@ -42,6 +47,7 @@ function App() {
         const data: HealthData = await res.json()
         setHealth(data)
         setStatus('connected')
+        setWasConnected(true)
         attemptsRef.current = 0
         intervalRef.current = 5000
       } else {
@@ -96,11 +102,7 @@ function App() {
     fetchMetrics()
   }, [checkHealth, fetchMetrics])
 
-  if (status === 'auth_required') {
-    return (
-      <div className="app-wrapper">
-        <div className="app-container">
-          <div className="auth-required-overlay">
+  const authCard = (
             <div className="auth-required-card">
               <div className="auth-module-identity">
                 <Camera size={32} />
@@ -114,6 +116,14 @@ function App() {
                 Log In to Gateway
               </a>
             </div>
+  )
+
+  if (status === 'auth_required' && !wasConnected) {
+    return (
+      <div className="app-wrapper">
+        <div className="app-container">
+          <div className="auth-required-overlay">
+            {authCard}
           </div>
         </div>
       </div>
@@ -133,16 +143,23 @@ function App() {
     }
   }
 
+  const signedOut = status === 'auth_required'
+
   return (
     <ErrorBoundary>
-      <div className="app-wrapper">
+      <div className={`app-wrapper${signedOut ? ' app-wrapper--signed-out' : ''}`}>
         <a href="#main-content" className="skip-link">Skip to main content</a>
         {status === 'disconnected' && (
           <div className="connection-banner" role="status" aria-live="polite">
             Unable to connect to Camera Driver gateway. Retrying...
           </div>
         )}
-        <div className="app-outer-layout">
+        {signedOut && (
+          <div className="auth-required-overlay auth-required-overlay--over" role="dialog" aria-modal="true" aria-label="Authentication Required">
+            {authCard}
+          </div>
+        )}
+        <div className="app-outer-layout" aria-hidden={signedOut || undefined} {...(signedOut ? { inert: '' } : {})}>
           <Sidebar
             activeView={activeView}
             onViewChange={handleViewChange}

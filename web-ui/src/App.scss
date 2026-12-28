@@ -208,6 +208,17 @@
   background: var(--bg-primary);
 }
 
+/* The sign-in card over views kept mounted (a session that ended after the app was connected). */
+.app-wrapper.app-wrapper--signed-out {
+  position: relative;
+}
+
+.app-wrapper .auth-required-overlay--over {
+  position: absolute;
+  inset: 0;
+  z-index: 1000;
+}
+
 .app-wrapper .auth-required-card {
   text-align: center;
   padding: 48px 56px;

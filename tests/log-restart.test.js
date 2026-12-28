@@ -102,8 +102,9 @@ async function refreshAfterRestart() {
   return answers;
 }
 
-// Deletes the log, restarts the gateway, waits for the module, and signs in again in the panel's
-// browser context (the restart ends every session), leaving the panel's page as it was.
+// Deletes the log, restarts the gateway, waits for the module and for the panel's page to show its
+// sign-in card (the restart ends every session), signs in again in the panel's browser context,
+// and waits for the card to go: the panel itself as it was, still paused.
 async function restartWithANewLog() {
   const before = readLog().created;
   t.inGateway(`rm -f ${LOG}`);
@@ -114,8 +115,17 @@ async function restartWithANewLog() {
     const h = await fetch(`${t.GW}${D}/health`).catch(() => null);
     return h && h.status !== 404;
   }, 300000, 'the gateway and the module up again after the restart');
+  // The panel's page finds its session gone before anyone signs in again: its health check is
+  // refused and it shows the sign-in card. (The order that failed the 8.3.10 run of d6436f3 by
+  // chance: the app swapped its views for the card, and signing in again gave a new Diagnostics
+  // panel, at the newest lines and no longer paused. Waited for here, so it happens every run.)
+  const card = page.getByRole('heading', { name: 'Authentication Required' });
+  await card.waitFor({ timeout: 120000 });
   const signIn = await t.login('admin', t.ENV.adminPassword, admin.ctx);
   await signIn.page.close();
+  // Signed in again: the card goes at the panel's next health check, and the panel is as it was.
+  await card.waitFor({ state: 'detached', timeout: 30000 });
+  assert.strictEqual(await page.getByTitle('Resume live logs').count(), 1, 'the panel is no longer paused: it was mounted again');
   const after = readLog();
   assert.ok(after.created && after.created !== before, `a new log after the restart (logging_sys_info.created ${before} -> ${after.created})`);
   return after;
