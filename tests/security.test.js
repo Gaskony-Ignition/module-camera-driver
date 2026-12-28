@@ -233,7 +233,9 @@ async function withSecondUser(fn) {
   const S = '/data/api/v1/scim/default/v2';
   const headers = async () => ({ 'X-CSRF-Token': await csrf(), 'Content-Type': 'application/json' });
   const name = `camdrv-other-${Date.now()}`;
-  const pass = `Cd-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}-9Q`;
+  // Hex only between fixed ends: no letter of "password", so the gateway's password policy (no form of
+  // that word) cannot refuse it, as it refused 1 random base-36 password in a full run.
+  const pass = `Cd-${require('node:crypto').randomBytes(12).toString('hex')}-9Q`;
   const made = await t.api(admin.ctx, 'POST', `${S}/Users`, { headers: await headers(), data: JSON.stringify({ schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: name, password: pass }) });
   assert.strictEqual(made.status, 201, `SCIM user: ${made.status} ${made.text.slice(0, 200)}`);
   const id = made.json.id;
