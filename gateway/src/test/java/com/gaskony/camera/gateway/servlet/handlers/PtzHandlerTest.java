@@ -347,4 +347,202 @@ class PtzHandlerTest {
             gatewayThreads.shutdownNow();
         }
     }
+
+    // ---- a Stop does not wait behind queued moves; bounded waits; one client read ----------
+
+    /** A response of its own, and what was written to it. */
+    private static final class Answer {
+        final HttpServletResponse response = mock(HttpServletResponse.class);
+        final StringWriter body = new StringWriter();
+
+        Answer() throws Exception {
+            when(response.getWriter()).thenReturn(new PrintWriter(body, true));
+        }
+    }
+
+    /** Waits until this many commands have come in for the device (the order's newest). */
+    private void awaitArrivals(long n) throws InterruptedException {
+        long until = System.currentTimeMillis() + 5000;
+        while (PtzHandler.ptzOrder(device).newest.get() < n && System.currentTimeMillis() < until) {
+            Thread.sleep(5);
+        }
+        assertThat(PtzHandler.ptzOrder(device).newest.get()).isGreaterThanOrEqualTo(n);
+    }
+
+    /**
+     * A held button repeating on a slow camera: moves queue behind the one the camera is
+     * answering. The Stop on release is the next command the camera gets; the moves still waiting
+     * are dropped and answered as superseded. Before, the Stop went to the back of the queue, and
+     * the camera moved for every queued move's answer after the release.
+     */
+    @Test
+    void stop_AfterMovesQueuedBehindASlowOne_IsTheNextCommandAtTheCamera() throws Exception {
+        List<String> camera = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch moveAtCamera = new CountDownLatch(1);
+        CountDownLatch cameraAnswers = new CountDownLatch(1);
+        doAnswer(inv -> {
+            camera.add("move:start");
+            moveAtCamera.countDown();
+            cameraAnswers.await(10, TimeUnit.SECONDS);
+            camera.add("move:end");
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        doAnswer(inv -> camera.add("stop")).when(onvifClient).ptzStop(anyString());
+        long before = PtzHandler.ptzOrder(device).newest.get();
+        Answer first = new Answer();
+        Answer second = new Answer();
+        Answer third = new Answer();
+        Answer stopped = new Answer();
+
+        ExecutorService gatewayThreads = Executors.newFixedThreadPool(4);
+        try {
+            Future<?> m1 = gatewayThreads.submit(move(requestContext, first.response));
+            assertThat(moveAtCamera.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> m2 = gatewayThreads.submit(move(requestContext, second.response));
+            awaitArrivals(before + 2);
+            Future<?> m3 = gatewayThreads.submit(move(requestContext, third.response));
+            awaitArrivals(before + 3);
+            Future<?> stop = gatewayThreads.submit(stop(requestContext, stopped.response));
+            awaitArrivals(before + 4);
+            Thread.sleep(100);
+            assertThat(camera).containsExactly("move:start");
+            cameraAnswers.countDown();
+            for (Future<?> f : List.of(m1, m2, m3, stop)) {
+                f.get(5, TimeUnit.SECONDS);
+            }
+            assertThat(camera).containsExactly("move:start", "move:end", "stop");
+            assertThat(second.body.toString()).contains("\"superseded\":true");
+            assertThat(third.body.toString()).contains("\"superseded\":true");
+            assertThat(stopped.body.toString()).isEqualTo("{\"success\":true}");
+        } finally {
+            cameraAnswers.countDown();
+            gatewayThreads.shutdownNow();
+        }
+    }
+
+    /**
+     * A camera that does not answer: a command waits for its turn no longer than the bound, then
+     * is refused with 503, and its servlet thread is free again.
+     */
+    @Test
+    void stop_WhileTheCameraHangs_IsRefusedWith503AfterTheTurnWait() throws Exception {
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 200, 10_000);
+        CountDownLatch moveAtCamera = new CountDownLatch(1);
+        CountDownLatch cameraAnswers = new CountDownLatch(1);
+        doAnswer(inv -> {
+            moveAtCamera.countDown();
+            cameraAnswers.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        Answer stopped = new Answer();
+        ExecutorService gatewayThreads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> m = gatewayThreads.submit(() -> {
+                bounded.handleMove(requestContext, new Answer().response);
+                return null;
+            });
+            assertThat(moveAtCamera.await(5, TimeUnit.SECONDS)).isTrue();
+            long started = System.currentTimeMillis();
+            bounded.handleStop(requestContext, stopped.response);
+            assertThat(System.currentTimeMillis() - started).isLessThan(3000);
+            verify(stopped.response).sendError(eq(503), contains("busy"));
+            verify(onvifClient, never()).ptzStop(anyString());
+            cameraAnswers.countDown();
+            m.get(5, TimeUnit.SECONDS);
+        } finally {
+            cameraAnswers.countDown();
+            gatewayThreads.shutdownNow();
+        }
+    }
+
+    /**
+     * A camera slower than the call bound: the request is answered 504 within the bound, the call
+     * still goes on and keeps the camera's turn, so a Stop sent after the 504 still reaches the
+     * camera after the move.
+     */
+    @Test
+    void move_SlowerThanTheCallBound_Is504AndKeepsTheTurnUntilTheCameraAnswers() throws Exception {
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 10_000, 200);
+        List<String> camera = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch cameraAnswers = new CountDownLatch(1);
+        doAnswer(inv -> {
+            camera.add("move:start");
+            cameraAnswers.await(10, TimeUnit.SECONDS);
+            camera.add("move:end");
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        doAnswer(inv -> camera.add("stop")).when(onvifClient).ptzStop(anyString());
+        Answer moved = new Answer();
+        Answer stopped = new Answer();
+        ExecutorService gatewayThreads = Executors.newFixedThreadPool(1);
+        try {
+            long started = System.currentTimeMillis();
+            bounded.handleMove(requestContext, moved.response);
+            assertThat(System.currentTimeMillis() - started).isLessThan(3000);
+            verify(moved.response).sendError(eq(504), contains("did not answer"));
+            Future<?> stop = gatewayThreads.submit(() -> {
+                bounded.handleStop(requestContext, stopped.response);
+                return null;
+            });
+            Thread.sleep(150);
+            assertThat(camera).containsExactly("move:start");
+            cameraAnswers.countDown();
+            stop.get(5, TimeUnit.SECONDS);
+            assertThat(camera).containsExactly("move:start", "move:end", "stop");
+        } finally {
+            cameraAnswers.countDown();
+            gatewayThreads.shutdownNow();
+        }
+    }
+
+    /**
+     * The device's client is read once: a reconnect that sets it to null between the checks and
+     * the call gives 503, and nothing is sent on a client read earlier.
+     */
+    @Test
+    void move_WhenTheClientGoesBetweenTheCheckAndTheCall_Is503AndSendsNothing() throws Exception {
+        when(device.getClient()).thenReturn(onvifClient, (ONVIFClient) null);
+
+        handler.handleMove(requestContext, response);
+
+        verify(response).sendError(eq(503), contains("not initialized"));
+        verify(onvifClient, never()).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+    }
+
+    /**
+     * A reconnect gives the device a new client: a move still being answered on the old one and
+     * a Stop on the new one are one camera's commands, in one order.
+     */
+    @Test
+    void stop_OnANewClientAfterAReconnect_StillWaitsForTheMoveOnTheOldOne() throws Exception {
+        ONVIFClient reconnected = mock(ONVIFClient.class);
+        // resolvePtzDevice and the order each read the client once per request.
+        when(device.getClient()).thenReturn(onvifClient, onvifClient, reconnected, reconnected);
+        List<String> camera = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch moveAtCamera = new CountDownLatch(1);
+        CountDownLatch cameraAnswers = new CountDownLatch(1);
+        doAnswer(inv -> {
+            camera.add("move:start");
+            moveAtCamera.countDown();
+            cameraAnswers.await(10, TimeUnit.SECONDS);
+            camera.add("move:end");
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        doAnswer(inv -> camera.add("stop")).when(reconnected).ptzStop(anyString());
+        ExecutorService gatewayThreads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> m = gatewayThreads.submit(move(requestContext, new Answer().response));
+            assertThat(moveAtCamera.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> stop = gatewayThreads.submit(stop(requestContext, new Answer().response));
+            Thread.sleep(300);
+            assertThat(camera).containsExactly("move:start");
+            cameraAnswers.countDown();
+            m.get(5, TimeUnit.SECONDS);
+            stop.get(5, TimeUnit.SECONDS);
+            assertThat(camera).containsExactly("move:start", "move:end", "stop");
+        } finally {
+            cameraAnswers.countDown();
+            gatewayThreads.shutdownNow();
+        }
+    }
 }

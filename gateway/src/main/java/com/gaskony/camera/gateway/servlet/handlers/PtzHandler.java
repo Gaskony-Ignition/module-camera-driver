@@ -14,10 +14,20 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import com.gaskony.camera.gateway.onvif.ONVIFClient;
+
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Handles PTZ (Pan-Tilt-Zoom) control requests for cameras with ONVIF PTZ capability.
@@ -25,24 +35,134 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public class PtzHandler extends BaseHandler {
     /**
-     * One PTZ command at a time per camera (its ONVIF client), first come first served. The
-     * gateway handles each request on its own thread with its own SOAP call to the camera, so
-     * without this a Stop that arrives while a slow camera is still answering a move could reach
-     * the camera first, and the camera would then move until the move's own timeout. Callers
-     * (two browser tabs, a Perspective component and the Connection Browser) are ordered too.
-     * Weak keys: a device restarted with a new client leaves no entry behind.
+     * How long a command waits for the camera's turn before it is refused (503), and how long the
+     * request then waits for the camera's answer before it is told the camera is slow (504; the
+     * command still goes, and keeps the turn until the camera answers or times out). Together the
+     * most a PTZ request takes at the gateway, whatever the device's timeout: the Connection
+     * Browser's and the Perspective pad's request timeout (ptzHold.ts PTZ_TIMEOUT_MS) is above it.
      */
-    private static final Map<Object, ReentrantLock> PTZ_ORDER = Collections.synchronizedMap(new WeakHashMap<>());
+    static final long TURN_WAIT_MS = 15_000;
+    static final long CALL_WAIT_MS = 15_000;
 
-    static ReentrantLock ptzOrder(Object client) {
-        return PTZ_ORDER.computeIfAbsent(client, c -> new ReentrantLock(true));
+    /** A camera's PTZ order: whose turn it is, and the newest command that has come in. */
+    static final class Order {
+        final Semaphore turn = new Semaphore(1, true);
+        final AtomicLong newest = new AtomicLong();
     }
+
+    /**
+     * One PTZ command at a time per camera, first come first served. The gateway handles each
+     * request on its own thread with its own SOAP call to the camera, so without this a Stop that
+     * arrives while a slow camera is still answering a move could reach the camera first, and the
+     * camera would then move until the move's own timeout. Callers (two browser tabs, a
+     * Perspective component and the Connection Browser) are ordered too. Keyed by the device, not
+     * its ONVIF client, so a reconnect (a new client) does not split one camera's order. Weak keys:
+     * a device that is gone leaves no entry behind.
+     */
+    private static final Map<Object, Order> PTZ_ORDER = Collections.synchronizedMap(new WeakHashMap<>());
+
+    static Order ptzOrder(Object device) {
+        return PTZ_ORDER.computeIfAbsent(device, d -> new Order());
+    }
+
+    /** The camera calls, off the servlet threads, so a slow camera holds no request past its bound. */
+    private static final ExecutorService PTZ_CALLS = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "camera-driver-ptz");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** One PTZ call to the camera. */
+    @FunctionalInterface
+    interface PtzCall {
+        void run(ONVIFClient client) throws Exception;
+    }
+
+    private final long turnWaitMs;
+    private final long callWaitMs;
 
     public PtzHandler(GatewayContext context,
                       CameraExtensionPoint cameraExtensionPoint,
                       Go2RtcManager go2RtcManager,
                       String moduleVersion) {
+        this(context, cameraExtensionPoint, go2RtcManager, moduleVersion, TURN_WAIT_MS, CALL_WAIT_MS);
+    }
+
+    /** With other bounds, for tests. */
+    PtzHandler(GatewayContext context,
+               CameraExtensionPoint cameraExtensionPoint,
+               Go2RtcManager go2RtcManager,
+               String moduleVersion,
+               long turnWaitMs,
+               long callWaitMs) {
         super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
+        this.turnWaitMs = turnWaitMs;
+        this.callWaitMs = callWaitMs;
+    }
+
+    /**
+     * Sends one command to the camera in its turn. A move still waiting when a newer command has
+     * come in is dropped (answered as superseded): a Stop does not wait behind moves queued before
+     * it (a held button repeating on a slow camera), only behind the one the camera is answering.
+     * The client is read once, here, and the call made on it: a reconnect sets the device's client
+     * to null and then to a new one.
+     */
+    private void inOrder(CameraDevice device, boolean isMove, String what, String deviceName,
+                         PtzCall call, HttpServletResponse response) throws Exception {
+        ONVIFClient client = device.getClient();
+        if (client == null) {
+            response.sendError(503, "ONVIF client not initialized for device");
+            return;
+        }
+        Order order = ptzOrder(device);
+        long mine = order.newest.incrementAndGet();
+        boolean turn;
+        try {
+            turn = order.turn.tryAcquire(turnWaitMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            turn = false;
+        }
+        if (!turn) {
+            response.sendError(503, "PTZ " + what + " refused: the camera is still busy with an earlier command");
+            return;
+        }
+        if (isMove && order.newest.get() != mine) {
+            order.turn.release();
+            response.setContentType("application/json");
+            response.getWriter().write("{\"success\":true,\"superseded\":true}");
+            return;
+        }
+        Future<?> sent;
+        try {
+            sent = PTZ_CALLS.submit(() -> {
+                try {
+                    call.run(client);
+                    return null;
+                } finally {
+                    order.turn.release();
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            order.turn.release();
+            response.sendError(503, "PTZ " + what + " refused: " + e.getMessage());
+            return;
+        }
+        try {
+            sent.get(callWaitMs, TimeUnit.MILLISECONDS);
+            response.setContentType("application/json");
+            response.getWriter().write("{\"success\":true}");
+        } catch (TimeoutException e) {
+            logger.warn("PTZ {} for device {}: no answer from the camera in {} ms", what, deviceName, callWaitMs);
+            response.sendError(504, "PTZ " + what + ": the camera did not answer within " + (callWaitMs / 1000) + " s");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            logger.error("PTZ {} failed for device {}: {}", what, deviceName, cause.getMessage());
+            response.sendError(500, "PTZ " + what + " failed: " + cause.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            response.sendError(503, "PTZ " + what + " interrupted");
+        }
     }
 
     public Object handleMove(RequestContext requestContext, HttpServletResponse response) throws Exception {
@@ -72,18 +192,11 @@ public class PtzHandler extends BaseHandler {
             return null;
         }
 
-        ReentrantLock order = ptzOrder(device.getClient());
-        order.lock();
-        try {
-            device.getClient().continuousMove(profileToken, pan, tilt, zoom);
-            response.setContentType("application/json");
-            response.getWriter().write("{\"success\":true}");
-        } catch (Exception e) {
-            logger.error("PTZ move failed for device {}: {}", requestContext.getParameter("device"), e.getMessage());
-            response.sendError(500, "PTZ move failed: " + e.getMessage());
-        } finally {
-            order.unlock();
-        }
+        final double p = pan;
+        final double t = tilt;
+        final double z = zoom;
+        inOrder(device, true, "move", requestContext.getParameter("device"),
+            c -> c.continuousMove(profileToken, p, t, z), response);
         return null;
     }
 
@@ -106,18 +219,8 @@ public class PtzHandler extends BaseHandler {
             return null;
         }
 
-        ReentrantLock order = ptzOrder(device.getClient());
-        order.lock();
-        try {
-            device.getClient().ptzStop(profileToken);
-            response.setContentType("application/json");
-            response.getWriter().write("{\"success\":true}");
-        } catch (Exception e) {
-            logger.error("PTZ stop failed for device {}: {}", requestContext.getParameter("device"), e.getMessage());
-            response.sendError(500, "PTZ stop failed: " + e.getMessage());
-        } finally {
-            order.unlock();
-        }
+        inOrder(device, false, "stop", requestContext.getParameter("device"),
+            c -> c.ptzStop(profileToken), response);
         return null;
     }
 
@@ -137,8 +240,13 @@ public class PtzHandler extends BaseHandler {
             return null;
         }
 
+        ONVIFClient client = device.getClient();
+        if (client == null) {
+            response.sendError(503, "ONVIF client not initialized for device");
+            return null;
+        }
         try {
-            PTZStatus status = device.getClient().getPTZStatus(profileToken);
+            PTZStatus status = client.getPTZStatus(profileToken);
             JSONObject json = new JSONObject();
             try {
                 json.put("pan", status.getPan());
