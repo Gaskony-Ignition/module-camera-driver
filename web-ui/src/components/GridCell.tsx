@@ -3,6 +3,7 @@ import { Play, Square, Camera } from 'lucide-react'
 import { API_ENDPOINTS } from '../constants/api'
 import { isRunningStatus } from '../utils/deviceStatus'
 import { CameraStreamEngine, transportLabel, describeTransportFallback, type CameraTransport } from '../utils/CameraStreamEngine'
+import { sessionActive, trackEngine, untrackEngine } from '../utils/session'
 import type { Device, GridEvent } from '../types/device'
 
 /** Bulk command broadcast from LiveGridView's Stream All / Stop All buttons.
@@ -58,7 +59,8 @@ function GridCell({ cellIndex, devices, selectedCamera, onCameraChange, onEvent,
   // -- Snapshot refresh ----------------------------------------------------
 
   const loadSnapshot = useCallback(() => {
-    if (!device || !isRunningStatus(device.status) || streamingRef.current) return
+    // Not while the gateway session has ended (the request would be refused): see utils/session.
+    if (!device || !isRunningStatus(device.status) || streamingRef.current || !sessionActive()) return
     const profileToken = device.profiles?.[0]?.token ?? ''
     const url = API_ENDPOINTS.snapshot(device.name, profileToken) + `&t=${Date.now()}`
     if (imgRef.current) {
@@ -136,6 +138,7 @@ function GridCell({ cellIndex, devices, selectedCamera, onCameraChange, onEvent,
     })
     engineRef.current = engine
     engine.start()
+    trackEngine(engine)
 
     onEvent({
       time: new Date().toLocaleTimeString(),
@@ -146,6 +149,7 @@ function GridCell({ cellIndex, devices, selectedCamera, onCameraChange, onEvent,
 
   const stopStream = useCallback(() => {
     if (engineRef.current) {
+      untrackEngine(engineRef.current)
       engineRef.current.stop()
       engineRef.current = null
     }

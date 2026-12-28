@@ -53,6 +53,45 @@ class DiagnosticsHandlerTest {
     }
 
     // -----------------------------------------------------------------------
+    // the health route's caller (who is asking)
+    // -----------------------------------------------------------------------
+
+    /** A web-session caller is named by identity provider and user id. */
+    @Test
+    void callerOf_aWebSessionUser_isItsIdpAndUserId() {
+        com.inductiveautomation.ignition.gateway.web.session.WebUiSession session =
+            org.mockito.Mockito.mock(com.inductiveautomation.ignition.gateway.web.session.WebUiSession.class);
+        com.inductiveautomation.ignition.common.auth.web.WebAuthUserContext userContext =
+            org.mockito.Mockito.mock(com.inductiveautomation.ignition.common.auth.web.WebAuthUserContext.class);
+        com.inductiveautomation.ignition.common.auth.web.WebAuthUser user =
+            org.mockito.Mockito.mock(com.inductiveautomation.ignition.common.auth.web.WebAuthUser.class);
+        when(session.getUserContext()).thenReturn(userContext);
+        when(userContext.getIdp()).thenReturn(java.util.Optional.of("default"));
+        when(userContext.getWebAuthUser()).thenReturn(java.util.Optional.of(user));
+        when(user.getId()).thenReturn("user-42");
+        try (org.mockito.MockedStatic<com.inductiveautomation.ignition.gateway.web.session.WebUiSession> find =
+                 org.mockito.Mockito.mockStatic(com.inductiveautomation.ignition.gateway.web.session.WebUiSession.class)) {
+            find.when(() -> com.inductiveautomation.ignition.gateway.web.session.WebUiSession.find(requestContext))
+                .thenAnswer(inv -> java.util.Optional.of(session));
+            assertThat(DiagnosticsHandler.callerOf(requestContext)).isEqualTo("default:user-42");
+        }
+    }
+
+    /** A caller without a web session (an API token, a security zone), or one that fails, is "". */
+    @Test
+    void callerOf_noWebSession_isEmpty() {
+        try (org.mockito.MockedStatic<com.inductiveautomation.ignition.gateway.web.session.WebUiSession> find =
+                 org.mockito.Mockito.mockStatic(com.inductiveautomation.ignition.gateway.web.session.WebUiSession.class)) {
+            find.when(() -> com.inductiveautomation.ignition.gateway.web.session.WebUiSession.find(requestContext))
+                .thenAnswer(inv -> java.util.Optional.empty());
+            assertThat(DiagnosticsHandler.callerOf(requestContext)).isEmpty();
+            find.when(() -> com.inductiveautomation.ignition.gateway.web.session.WebUiSession.find(requestContext))
+                .thenThrow(new IllegalStateException("no gateway"));
+            assertThat(DiagnosticsHandler.callerOf(requestContext)).isEmpty();
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // handleAuthStatus tests
     // -----------------------------------------------------------------------
 

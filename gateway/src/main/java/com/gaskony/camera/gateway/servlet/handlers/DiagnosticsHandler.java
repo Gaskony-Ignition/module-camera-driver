@@ -61,6 +61,9 @@ public class DiagnosticsHandler extends BaseHandler {
         result.put("activeStreams", StreamHandler.getActiveStreams());
         result.put("maxStreams", StreamHandler.getMaxConcurrentStreams());
         result.put("go2rtcAvailable", go2RtcManager != null && go2RtcManager.isAvailable());
+        // Who is asking: the Connection Browser keeps its views under the sign-in card while a
+        // session has ended, and starts them afresh if someone else signs in.
+        result.put("caller", callerOf(requestContext));
 
         // CPU: system-wide load (what the machine is doing overall)
         try {
@@ -157,6 +160,21 @@ public class DiagnosticsHandler extends BaseHandler {
         }
 
         return null;
+    }
+
+    /**
+     * The caller's web-session user, as "identity provider:user id", or "" for a caller without a
+     * web session (an Ignition API token, a security zone). Their own identity only.
+     */
+    static String callerOf(RequestContext requestContext) {
+        try {
+            return com.inductiveautomation.ignition.gateway.web.session.WebUiSession.find(requestContext)
+                .map(s -> s.getUserContext())
+                .flatMap(uc -> uc.getWebAuthUser().map(u -> uc.getIdp().orElse("") + ":" + u.getId()))
+                .orElse("");
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     public Object handleAuthStatus(RequestContext requestContext, HttpServletResponse response) throws Exception {

@@ -36,6 +36,8 @@ export interface DevicesResponse {
 
 /** Response from GET /data/camera-driver/health. */
 export interface HealthData {
+  /** Who asked: the web-session user ("idp:user id"), or "" (API token, security zone). */
+  caller?: string
   deviceCount: number
   runningCount: number
   onvifDeviceCount: number

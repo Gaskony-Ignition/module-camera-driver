@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Square, Copy } from 'lucide-react'
 import { CameraStreamEngine, transportLabel, type CameraTransport } from '../utils/CameraStreamEngine'
+import { trackEngine, untrackEngine } from '../utils/session'
 import { API_ENDPOINTS } from '../constants/api'
 import PtzPad from './PtzPad'
 import { copyText } from '../utils/copyText'
@@ -61,8 +62,11 @@ function InlineStream({ device, profileUri, snapshotUri, onClose, hasPTZ }: Inli
     })
     engineRef.current = engine
     engine.start()
+    // Stopped while the gateway session has ended, started again when it is back (utils/session).
+    trackEngine(engine)
 
     return () => {
+      untrackEngine(engine)
       engine.stop()
       engineRef.current = null
     }
