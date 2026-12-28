@@ -231,7 +231,9 @@ function App() {
     if (held) {
       // What the connection is doing, in the banner's words while it is down.
       return (
-        <div className="views-held" role="status">
+        // While the banner is up it is the one live region announcing the outage; this text only
+        // shows it in the view's place.
+        <div className="views-held" role={status === 'disconnected' ? undefined : 'status'}>
           <Camera size={32} className="views-held-icon" aria-hidden="true" />
           <p className="views-held-title">
             {status === 'disconnected' ? 'Unable to connect to the gateway. Retrying…' : 'Connecting to the gateway…'}

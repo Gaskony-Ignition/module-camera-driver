@@ -298,7 +298,9 @@ describe('App: a session that ends', () => {
     // Failures at 0 s, 10 s and 30 s: the third shows the banner.
     await advance(35_000)
     expect(screen.queryByText(/Unable to connect to Camera Driver gateway/)).toBeTruthy()
-    expect(screen.getAllByRole('status').map(s => s.textContent)).toContain('Unable to connect to the gateway. Retrying…')
+    expect(screen.getByText('Unable to connect to the gateway. Retrying…')).toBeTruthy()
+    // One live region announces the outage: the banner (the held text is not a second one).
+    expect(screen.getAllByRole('status').map(s => s.textContent)).toEqual(['Unable to connect to Camera Driver gateway. Retrying...'])
     expect(screen.queryByTestId('diagnostics')).toBeNull()
     // The gateway back: the view.
     healthStatus = 200
@@ -352,6 +354,66 @@ describe('App: a session that ends', () => {
     expect(checkTimes).toEqual([5, 6, 7, 8, 13, 18])
     expect(localStorage.getItem('camera-driver-caller')).toBe(callerTag('default:bob'))
     expect(mounts).toEqual({ count: 1, unmounts: 0 })
+  })
+
+  // The seconds (from now) at which health checks go out over the next `seconds`, with `at(t)` run at
+  // the start of each second t (before that second's timers fire).
+  const checkTimesOver = async (seconds: number, at: (t: number) => void = () => {}) => {
+    const healthCalls = () => vi.mocked(apiFetch).mock.calls.filter(([u]) => String(u).includes('health')).length
+    const times: number[] = []
+    let calls = healthCalls()
+    for (let t = 1; t <= seconds; t++) {
+      at(t)
+      await advance(1_000)
+      for (const now = healthCalls(); calls < now; calls++) times.push(t)
+    }
+    return times
+  }
+
+  it('a second episode of another tab\'s record differing, after a match, gets its quick rechecks again', async () => {
+    render(<App />)
+    await advance(0)
+    const record = (who: string) => localStorage.setItem('camera-driver-caller', callerTag(who))
+    // Episode 1 from 0 s: checks at 5, then 6, 7, 8 (quick), then 13. At 14 s the other tab records
+    // Alice again: the check at 18 s matches. At 19 s it records Bob again: the check at 23 s differs,
+    // and the quick rechecks come back (24, 25, 26), then 31.
+    const times = await checkTimesOver(32, (t) => {
+      if (t === 1) record('default:bob')
+      if (t === 14) record('default:alice')
+      if (t === 19) record('default:bob')
+    })
+    expect(times).toEqual([5, 6, 7, 8, 13, 18, 23, 24, 25, 26, 31])
+  })
+
+  it('after this tab\'s user really changes, a new episode of the record differing gets its quick rechecks again', async () => {
+    render(<App />)
+    await advance(0)
+    const record = (who: string) => localStorage.setItem('camera-driver-caller', callerTag(who))
+    // Episode past the cap (5, 6, 7, 8, 13). At 14 s Bob signs in: the check at 18 s switches this
+    // tab to Bob and records him. At 19 s another tab records Carol: the check at 23 s differs, and
+    // the quick rechecks come (24, 25, 26), then 31.
+    const times = await checkTimesOver(32, (t) => {
+      if (t === 1) record('default:bob')
+      if (t === 14) caller = 'default:bob'
+      if (t === 19) record('default:carol')
+    })
+    expect(times).toEqual([5, 6, 7, 8, 13, 18, 23, 24, 25, 26, 31])
+    expect(mounts).toEqual({ count: 2, unmounts: 1 })
+  })
+
+  it('a storage event that finds the record differing, while a timed check is pending, rechecks at 1 s (not at the pending 5 s)', async () => {
+    render(<App />)
+    await advance(0)
+    // At 0 s (the start of the first second) another tab records Bob and this tab hears of it; its
+    // timed check is due at 5 s. The storage check answers Alice: rechecks 1, 2 and 3 s after it
+    // (counted in seconds 1, 2, 3), then the usual 5 s (8 s), not the pending timed check at 5 s.
+    const times = await checkTimesOver(10, (t) => {
+      if (t === 1) {
+        localStorage.setItem('camera-driver-caller', callerTag('default:bob'))
+        window.dispatchEvent(new StorageEvent('storage', { key: 'camera-driver-caller' }))
+      }
+    })
+    expect(times).toEqual([1, 1, 2, 3, 8])
   })
 
   it('a failure older than an answer already handled is dropped: it neither counts nor delays the next check', async () => {
