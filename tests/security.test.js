@@ -212,12 +212,91 @@ test('Ignition API tokens: Read lets a token view cameras but not read the log o
       assert.ok(!(await t.camLog()).log.some((e) => e.op === 'ContinuousMove'), 'the Read token moved the camera');
       const log = await as(write, 'GET', `${D}/logs/gateway`);
       assert.strictEqual(log.status, 200, `the Write token was refused the log: ${log.status}`);
+      // A token has no web session: /health names no user for it.
+      const health = await as(read, 'GET', `${D}/health`);
+      assert.strictEqual(health.status, 200, `/health with the Read token: ${health.status}`);
+      assert.strictEqual(health.json.caller, '', `/health named a user for an API token: ${health.json.caller}`);
       // A token nobody issued gets nothing.
       assert.ok([401, 403].includes((await as('camdrv-read:not-the-key', 'GET', `${D}/devices`)).status));
     }, [camAdmin]);
   } finally {
     await t.api(admin.ctx, 'POST', `${R}/delete/ignition/api-token`, { headers: { 'X-CSRF-Token': await csrf(), 'Content-Type': 'application/json' }, data: JSON.stringify(names.map((name) => ({ name }))) });
     await putSingleton('security-levels', await singleton('security-levels'), lvBefore);
+  }
+});
+
+// A second gateway user, in the Administrator role (so it has Read), made through the gateway's
+// SCIM API for the length of fn, then removed and the role's members put back.
+async function withSecondUser(fn) {
+  const S = '/data/api/v1/scim/default/v2';
+  const headers = async () => ({ 'X-CSRF-Token': await csrf(), 'Content-Type': 'application/json' });
+  const name = `camdrv-other-${Date.now()}`;
+  const pass = `Cd-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}-9Q`;
+  const made = await t.api(admin.ctx, 'POST', `${S}/Users`, { headers: await headers(), data: JSON.stringify({ schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: name, password: pass }) });
+  assert.strictEqual(made.status, 201, `SCIM user: ${made.status} ${made.text.slice(0, 200)}`);
+  const id = made.json.id;
+  const role = ((await t.api(admin.ctx, 'GET', `${S}/Groups`)).json.Resources || []).find((g) => g.displayName === 'Administrator');
+  const before = (await t.api(admin.ctx, 'GET', `${S}/Groups/${role.id}`)).json;
+  delete before.meta;
+  const withUser = { ...before, members: [...(before.members || []), { value: id }] };
+  const put = await t.api(admin.ctx, 'PUT', `${S}/Groups/${role.id}`, { headers: await headers(), data: JSON.stringify(withUser) });
+  assert.strictEqual(put.status, 200, `SCIM role: ${put.status}`);
+  try {
+    return await fn({ name, pass, id });
+  } finally {
+    await t.api(admin.ctx, 'PUT', `${S}/Groups/${role.id}`, { headers: await headers(), data: JSON.stringify(before) });
+    await t.api(admin.ctx, 'DELETE', `${S}/Users/${id}`, { headers: { 'X-CSRF-Token': await csrf() } });
+  }
+}
+
+// /health names its caller (the Connection Browser starts its views afresh when the user changes):
+// a signed-in user's own identity provider and id, another user's differs, and an API token's is
+// empty (the token test above).
+test('/health names its caller: each signed-in user by their own id, two users differently', async () => {
+  const mine = (await t.api(admin.ctx, 'GET', `${D}/health`)).json.caller;
+  assert.match(mine, /^[^:]*:.+$/, `the administrator's caller: ${JSON.stringify(mine)}`);
+  await withSecondUser(async ({ name, pass, id }) => {
+    const other = await t.login(name, pass);
+    try {
+      const theirs = (await t.api(other.ctx, 'GET', `${D}/health`)).json.caller;
+      assert.ok(theirs.endsWith(`:${id}`), `the second user's caller ${JSON.stringify(theirs)} is not their id ${id}`);
+      assert.notStrictEqual(theirs, mine, 'two users got the same caller');
+    } finally {
+      await other.ctx.close();
+    }
+  });
+});
+
+// End to end: the Connection Browser open as one user; another user's session becomes the
+// browser's (as signing in in another tab does), with no sign-out between. The open page starts
+// its views afresh at its next health check, with nothing of the first user's: the layout is a new
+// one, and Live View's event log is gone.
+test('Connection Browser: another user signing in in the same browser gets fresh views, none of the first user\'s', async () => {
+  const first = await t.login();
+  try {
+    const page = first.page;
+    await page.goto(`${t.GW}${D}/connection-browser`, { waitUntil: 'domcontentloaded' });
+    await page.locator('nav').getByRole('button', { name: 'Diagnostics', exact: true }).click();
+    await page.getByRole('log', { name: 'Gateway log entries' }).waitFor({ timeout: 30000 });
+    await page.evaluate(() => {
+      document.querySelector('.app-outer-layout').__firstUsersViews = true;
+      localStorage.setItem('camera-driver-grid-events', JSON.stringify([{ time: '00:00', camera: 'SecCam', message: 'Stream started' }]));
+    });
+    await withSecondUser(async ({ name, pass }) => {
+      // The second user signs in elsewhere, and their session cookie becomes this browser's (as
+      // signing in in another tab of it does), with no sign-out in between.
+      const other = await t.login(name, pass);
+      await first.ctx.addCookies(await other.ctx.cookies());
+      await other.ctx.close();
+      await page.bringToFront();
+      await t.until(() => page.evaluate(() => {
+        const l = document.querySelector('.app-outer-layout');
+        return !!l && !l.__firstUsersViews;
+      }), 20000, 'the views started afresh for the second user');
+      assert.strictEqual(await page.evaluate(() => localStorage.getItem('camera-driver-grid-events')), null, 'the first user\'s Live View event log is still there');
+    });
+  } finally {
+    await first.ctx.close();
   }
 });
 

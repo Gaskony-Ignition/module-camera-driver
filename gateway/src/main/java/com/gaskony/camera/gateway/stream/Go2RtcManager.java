@@ -276,8 +276,8 @@ public class Go2RtcManager {
         }
 
         if (!proc.isAlive()) {
+            // Not logged here: the monitor logs every exit once, with the process's last output.
             running.set(false);
-            logger.error("go2rtc process exited immediately with code: {}", proc.exitValue());
         }
         return true;
     }
