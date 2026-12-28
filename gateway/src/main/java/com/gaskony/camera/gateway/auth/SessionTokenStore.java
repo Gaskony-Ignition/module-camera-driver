@@ -53,10 +53,12 @@ public final class SessionTokenStore {
     /**
      * How long a PTZ token still allows a Stop on its cameras once its owner's tokens are revoked
      * (the component was given another camera, or went). Its pad's Stop for the camera it leaves
-     * can still be queued behind a move in flight (up to the PTZ request bound, about 30 s); were
-     * it refused, that camera would move until its own timeout. A Stop is all it allows.
+     * can still be queued behind a move in flight; were it refused, that camera would move until
+     * its own timeout. The pad waits at most 40 s for a move (PTZ_TIMEOUT_MS in
+     * web-ui/src/hooks/usePtzHold.ts) before it sends the queued Stop, and 5 s more covers the
+     * Stop reaching the gateway: no longer. A Stop on the token's own cameras is all it allows.
      */
-    static final long STOP_GRACE_MS = 60_000L;
+    static final long STOP_GRACE_MS = 45_000L;
 
     private record Grant(Object owner, Set<String> cameras, boolean ptz, long expiresAt, BooleanSupplier sessionLive,
                          boolean stopOnly) {
@@ -137,7 +139,13 @@ public final class SessionTokenStore {
             if (g.owner() != owner) {
                 continue;
             }
-            if (g.ptz() && !g.stopOnly() && stopGraceMs > 0) {
+            if (g.stopOnly()) {
+                // Already given up: its grace runs on (it is bounded from the first revocation),
+                // so a second revocation (a token refresh, another camera change, the view closed)
+                // does not end it.
+                continue;
+            }
+            if (g.ptz() && stopGraceMs > 0) {
                 TOKENS.replace(e.getKey(), g, new Grant(g.owner(), g.cameras(), true, Math.min(g.expiresAt(), until),
                     g.sessionLive(), true));
             } else {

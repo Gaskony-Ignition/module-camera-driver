@@ -34,7 +34,8 @@ code in this repository; where a statement depends on your gateway's configurati
 | Anyone on the network, not signed in | Read video, move cameras, read the log | Every route except `/auth-status` and `/mse-player.js` needs a signed-in gateway user with the gateway's Read (or Write) permission, an Ignition API token, a security zone with that permission, or a camera token (below). go2rtc's API, RTSP and SRTP are not reachable from the network. |
 | Anyone on the network | Read video straight from go2rtc | go2rtc's API listens on 127.0.0.1 only and asks every caller for credentials only the module has; its RTSP (8554) and SRTP (8443) servers are switched off. The WebRTC port (8555) carries media only for sessions the gateway negotiated after checking the caller. |
 | A signed-in user with Read permission | Move cameras, read the log | PTZ and the log need the gateway's Write permission (Administrator by default). |
-| A Perspective user | Use the component's token for other cameras or other routes | The token covers only the camera(s) the component shows, the view routes only, and PTZ only if the component offers PTZ. It ends when the component closes or the session signs out, and after two minutes. |
+| A Perspective user | Use the component's token for other cameras or other routes | The token covers only the camera(s) the component shows, the view routes only, and PTZ only if the component offers PTZ. It ends when the session signs out, and after two minutes. When the component closes or asks for a new one (its camera changed, or the browser wrote its properties), it ends, except that a PTZ token may still **stop** its own camera(s) for 45 seconds (see below), and nothing else. |
+| A page script that kept a given-up PTZ token | Interfere with another operator's moves | For 45 seconds after its component gave the token up, the script can send Stops to that token's camera(s), while the session is signed in. It cannot view, move, or touch any other camera. |
 | A Perspective project that allows anonymous users | Watch cameras without signing in | No token is issued to a session that has not signed in; the viewer says "Sign in to view cameras". |
 | Another web site the user has open | Forge a PTZ request with the user's cookie | PTZ needs the gateway session's CSRF token and a same-origin `Origin`; CORS does not let any other origin read responses. |
 | A caller forging `X-Forwarded-For` | Escape the rate limit | Forwarding headers are believed only from proxies you list (see [Hardening](#hardening-guide)). |
@@ -93,7 +94,15 @@ in. Each token:
 - stops working when the component closes (Perspective closes a page's components when the
   page times out after the browser leaves it, 60 seconds on desktop by default), when the
   session signs out, when the component
-  asks for a new one (its camera changed), and after 120 seconds (the component renews it).
+  asks for a new one (its camera changed), and after 120 seconds (the component renews it);
+- except that a **PTZ** token given up by its component (it closed, its camera changed, or the
+  browser wrote its properties) may still **stop** its own camera(s) for 45 seconds, and do
+  nothing else (no picture, no move, no other camera; `ptz/stop` only). A pad's Stop for the camera
+  it leaves can wait behind a move that camera is still answering, and reaches the gateway after
+  the token was given up; refused, the camera would move until its own timeout. 45 seconds is the
+  smallest bound that covers it: the pad waits at most 40 seconds for a move before it sends the
+  Stop, and 5 seconds covers the Stop reaching the gateway. A later revocation (a token refresh,
+  another camera change) does not lengthen or end it.
 
 Who may open a view at all is Perspective's business: use the project's and views' security
 settings to limit which roles see which cameras.

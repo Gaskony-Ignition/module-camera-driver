@@ -676,4 +676,28 @@ class ONVIFClientTest {
             server.stop(0);
         }
     }
+
+    /**
+     * A deadline timer that refuses the abort (shut down between the check and the schedule) makes
+     * the request fail as an IOException, which callers handle, not an unchecked
+     * RejectedExecutionException.
+     */
+    @Test
+    void sendSoapRequest_WhenTheDeadlineTimerRefuses_FailsAsAnIOException() throws Exception {
+        java.util.concurrent.ScheduledExecutorService refusing = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        refusing.shutdownNow();
+        com.sun.net.httpserver.HttpServer server = quickCamera();
+        ONVIFClient quick = new ONVIFClient("127.0.0.1", server.getAddress().getPort(), "admin", "password",
+            false, 1, SslValidationMode.STRICT);
+        ONVIFClient.useDeadlineTimerForTest(refusing);
+        try {
+            assertThatThrownBy(quick::getDeviceInformation)
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("shutting down");
+        } finally {
+            ONVIFClient.useDeadlineTimerForTest(null);
+            quick.close();
+            server.stop(0);
+        }
+    }
 }

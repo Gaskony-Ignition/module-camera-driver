@@ -54,6 +54,8 @@ public class ONVIFClient implements Closeable {
     private static ScheduledThreadPoolExecutor deadlines;
     /** Set by shutdownDeadlines(), cleared by startDeadlines(): no timer is made while it is set. */
     private static boolean deadlinesStopped;
+    /** Tests only: the timer to use instead (one that refuses work, as a pool shut down meanwhile). */
+    private static ScheduledExecutorService deadlinesForTest;
     private static final Object DEADLINES_LOCK = new Object();
 
     /**
@@ -66,6 +68,9 @@ public class ONVIFClient implements Closeable {
         synchronized (DEADLINES_LOCK) {
             if (deadlinesStopped) {
                 return null;
+            }
+            if (deadlinesForTest != null) {
+                return deadlinesForTest;
             }
             if (deadlines == null || deadlines.isShutdown()) {
                 deadlines = new ScheduledThreadPoolExecutor(1, r -> {
@@ -94,6 +99,12 @@ public class ONVIFClient implements Closeable {
     static int pendingAborts() {
         synchronized (DEADLINES_LOCK) {
             return deadlines == null ? 0 : deadlines.getQueue().size();
+        }
+    }
+
+    static void useDeadlineTimerForTest(ScheduledExecutorService timer) {
+        synchronized (DEADLINES_LOCK) {
+            deadlinesForTest = timer;
         }
     }
 

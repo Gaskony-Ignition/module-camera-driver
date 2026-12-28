@@ -218,7 +218,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ever. The module's PTZ and SOAP timer threads now stop when the module does, and are not made
   again until it starts (a request then fails as an I/O error).
 - Perspective PTZ: a viewer's PTZ token that its component gives up (another camera, or the
-  component gone) may still stop its camera for 60 s, and do nothing else. The pad's Stop for the
+  component gone) may still stop its camera for 45 s (the pad's 40 s wait for a move, and 5 s for
+  the Stop to arrive), and do nothing else; a later revocation (a token refresh 2 s after an
+  unanswered request, another camera change, the view closed) does not end it. The pad's Stop for the
   camera it left can wait behind a move the camera is still answering, and reached the gateway
   after the token had been revoked: it was refused, and that camera moved until its own timeout.
 - PTZ pads (Connection Browser and Perspective Camera Viewer): commands go one at a time, each

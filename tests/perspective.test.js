@@ -225,6 +225,34 @@ test('a camera named by the browser gets no token: rewriting deviceName client-s
   await ctx.close();
 });
 
+// A PTZ viewer's token that its component gives up (here: deviceName written from the browser,
+// which revokes the component's tokens, as a camera change does) may still stop the camera it was
+// for, through the mounted /ptz/stop route, and nothing else: no picture, no move, no other
+// camera. The pad's Stop for the camera it leaves can be queued behind a move the camera is still
+// answering, and reaches the gateway after the revocation; it was refused, and the camera moved
+// until its own timeout.
+test('a PTZ token its viewer gave up still stops its camera through /ptz/stop, and does nothing else', async () => {
+  const { page, tokens, ctx } = await open('viewer');
+  await waitOut(page, 'Status', /^streaming$/, 90000);
+  let tok;
+  await t.until(async () => {
+    tok = lastToken(tokens);
+    return tok && (await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status === 200;
+  }, 20000, 'a working token');
+  assert.strictEqual(await writeFromBrowser(page, 'deviceName', CAM.noPtz), 'ok');
+  await t.until(async () => [401, 403].includes((await t.anon('GET', `${D}/snapshot?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } })).status), 15000, 'the token given up');
+  await t.camReset();
+  const stop = await t.anon('POST', `${D}/ptz/stop?device=${CAM.ptz}`, { headers: { 'X-Camera-Token': tok } });
+  assert.strictEqual(stop.status, 200, `the Stop with the given-up token answered ${stop.status}`);
+  await t.until(async () => (await t.camLog()).log.some((e) => e.op === 'Stop'), 10000, 'the Stop at the camera');
+  const move = await t.anon('POST', `${D}/ptz/move?device=${CAM.ptz}&pan=0.5&tilt=0&zoom=0`, { headers: { 'X-Camera-Token': tok } });
+  assert.ok([401, 403].includes(move.status), `a move with the given-up token answered ${move.status}`);
+  const other = await t.anon('POST', `${D}/ptz/stop?device=${CAM.noPtz}`, { headers: { 'X-Camera-Token': tok } });
+  assert.ok([401, 403].includes(other.status), `a Stop on another camera answered ${other.status}`);
+  assert.ok(!(await t.camLog()).log.some((e) => e.op === 'ContinuousMove'), 'the given-up token moved the camera');
+  await ctx.close();
+});
+
 // Every token the gateway sent in its replies (they arrive as JSON inside the websocket frame,
 // possibly escaped).
 const tokensIn = (replies) => replies.flatMap((r) => [...r.matchAll(/token\\?"\s*:\s*\\?"([A-Za-z0-9_-]{40,})/g)].map((m) => m[1]));

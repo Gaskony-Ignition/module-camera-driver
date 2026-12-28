@@ -150,6 +150,26 @@ public class PtzHandler extends BaseHandler {
         }
     }
 
+    /**
+     * Tests only: run at three points of a call (its end, before its hold timer is set, after the
+     * timer's check), to hold the race between the call ending and the timer being set open.
+     */
+    private static volatile Runnable afterCallEndsForTest;
+    private static volatile Runnable beforeHoldTimerForTest;
+    private static volatile Runnable afterHoldTimerForTest;
+
+    static void setTestHooks(Runnable afterCallEnds, Runnable beforeHoldTimer, Runnable afterHoldTimer) {
+        afterCallEndsForTest = afterCallEnds;
+        beforeHoldTimerForTest = beforeHoldTimer;
+        afterHoldTimerForTest = afterHoldTimer;
+    }
+
+    private static void testHook(Runnable hook) {
+        if (hook != null) {
+            hook.run();
+        }
+    }
+
     /** Hold timers still queued (tests: that a call's timer goes when the call ends). */
     static int pendingHoldTimers() {
         synchronized (POOLS_LOCK) {
@@ -261,6 +281,7 @@ public class PtzHandler extends BaseHandler {
                     if (t != null) {
                         t.cancel(false);
                     }
+                    testHook(afterCallEndsForTest);
                 }
             });
         } catch (RejectedExecutionException e) {
@@ -268,6 +289,7 @@ public class PtzHandler extends BaseHandler {
             response.sendError(503, "PTZ " + what + " refused: " + e.getMessage());
             return;
         }
+        testHook(beforeHoldTimerForTest);
         long soapMs = client.totalDeadlineMs();
         long holdMs = soapMs > 0 ? Math.max(turnHoldMs, soapMs + turnHoldMarginMs) : turnHoldMs;
         try {
@@ -281,12 +303,15 @@ public class PtzHandler extends BaseHandler {
         } catch (RejectedExecutionException e) {
             logger.debug("PTZ {} for device {}: no hold timer (the module is shutting down)", what, deviceName);
         }
-        if (sent.isDone()) {
+        // The call may have ended (and given the turn back) before the timer was set: its finally
+        // then found no timer to cancel. given is set before that finally looks, so this sees it.
+        if (given.get() || sent.isDone()) {
             ScheduledFuture<?> t = holdTimer.getAndSet(null);
             if (t != null) {
                 t.cancel(false);
             }
         }
+        testHook(afterHoldTimerForTest);
         try {
             sent.get(callWaitMs, TimeUnit.MILLISECONDS);
             response.setContentType("application/json");

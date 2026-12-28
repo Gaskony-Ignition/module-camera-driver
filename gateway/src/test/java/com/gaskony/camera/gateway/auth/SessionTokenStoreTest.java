@@ -130,4 +130,23 @@ class SessionTokenStoreTest {
         Thread.sleep(120);
         assertThat(SessionTokenStore.allows(with(brief), "A", SessionTokenStore.Scope.STOP)).isFalse();
     }
+
+    /**
+     * A second revocation by the same owner (its token refresh 2 s after an unanswered request,
+     * another camera change, the view closed) leaves a given-up token's stop right as it was:
+     * the Stop its pad still has queued for the first camera is not refused.
+     */
+    @Test
+    void revokeOwner_Twice_KeepsTheStopRightOfAGivenUpToken() {
+        Object owner = new Object();
+        String a = SessionTokenStore.mint(owner, Set.of("A"), true, () -> true);
+        SessionTokenStore.revokeOwner(owner);
+        String b = SessionTokenStore.mint(owner, Set.of("B"), true, () -> true);
+        SessionTokenStore.revokeOwner(owner);
+        SessionTokenStore.revokeOwner(owner);
+
+        assertThat(SessionTokenStore.allows(with(a), "A", SessionTokenStore.Scope.STOP)).isTrue();
+        assertThat(SessionTokenStore.allows(with(b), "B", SessionTokenStore.Scope.STOP)).isTrue();
+        assertThat(SessionTokenStore.allows(with(a), "A", SessionTokenStore.Scope.PTZ)).isFalse();
+    }
 }

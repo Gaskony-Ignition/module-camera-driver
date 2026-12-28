@@ -620,6 +620,41 @@ class PtzHandlerTest {
     }
 
     /** A call's hold timer goes when the call ends: a hold's moves do not queue a timer each. */
+    /**
+     * The race: the call ends, gives the turn back and finds no timer to cancel, before its hold
+     * timer is set; and its task is not yet marked done when the timer's check runs. The timer
+     * must still be cancelled, not left queued until its bound.
+     */
+    @Test
+    void holdTimer_SetAfterTheCallEnded_IsStillCancelled() throws Exception {
+        CountDownLatch callEnded = new CountDownLatch(1);
+        CountDownLatch checked = new CountDownLatch(1);
+        Runnable afterCallEnds = () -> {
+            callEnded.countDown();
+            try {
+                checked.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        Runnable beforeHoldTimer = () -> {
+            try {
+                callEnded.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        PtzHandler.setTestHooks(afterCallEnds, beforeHoldTimer, checked::countDown);
+        try {
+            Answer moved = new Answer();
+            handler.handleMove(requestContext, moved.response);
+            assertThat(moved.body.toString()).isEqualTo("{\"success\":true}");
+            assertThat(PtzHandler.pendingHoldTimers()).isZero();
+        } finally {
+            PtzHandler.setTestHooks(null, null, null);
+        }
+    }
+
     @Test
     void holdTimer_IsCancelledWhenTheCallEnds() throws Exception {
         for (int i = 0; i < 5; i++) {
