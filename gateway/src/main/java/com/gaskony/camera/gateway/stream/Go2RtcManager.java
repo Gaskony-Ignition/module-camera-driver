@@ -115,6 +115,9 @@ public class Go2RtcManager {
     /** Bumped by each {@link #startProcess}; a monitor of an older one stops. */
     private final AtomicInteger generation = new AtomicInteger(0);
     private volatile long restartBaseDelayMs = BASE_RESTART_DELAY_MS;
+    private volatile long stabilityThresholdMs = STABILITY_THRESHOLD_MS;
+    private final java.util.ArrayDeque<Long> restartDelays = new java.util.ArrayDeque<>();
+    private final AtomicInteger exitsLogged = new AtomicInteger();
     private CloseableHttpClient httpClient;
 
     private Path ffmpegDir;
@@ -306,10 +309,9 @@ public class Go2RtcManager {
             process = proc;
             running.set(true);
             processStartTime = System.currentTimeMillis();
-            // NOTE: restartCount is NOT reset here. It is reset in monitorProcess()
-            // only after the process has remained alive past STABILITY_THRESHOLD_MS.
-            // Resetting on every launch would allow an infinite crash loop to cycle
-            // forever without MAX_RESTART_ATTEMPTS ever tripping.
+            // NOTE: restartCount is NOT reset here. It is reset in monitorProcess() only after
+            // the process has stayed alive past the stability threshold; resetting on every
+            // launch would keep a crash loop relaunching every 2 s instead of backing off.
 
             // Start log reader thread; it keeps this process's last lines for the exit warning.
             OutputTail tail = new OutputTail(OUTPUT_TAIL_LINES);
@@ -401,6 +403,11 @@ public class Go2RtcManager {
      * process's last output at WARN and starts it again, with exponential back-off.
      */
     private void monitorProcess(Path configPath, int gen) {
+        // The process whose exit was last handled: a launch that failed (the binary gone, a fork
+        // refused when the host is out of memory) leaves `process` as it was, and its exit is not
+        // logged again nor its age taken for a healthy run (which reset the back-off to 2 s every
+        // minute or so, so the delay never reached its cap and the old exit was logged each time).
+        Process handled = null;
         try {
             while (!shuttingDown.get() && gen == generation.get()) {
                 Process proc = process;
@@ -415,19 +422,22 @@ public class Go2RtcManager {
                     return;
                 }
 
-                logExit(exitCode);
-
-                // Only reset the restart counter if the process lived long enough
-                // to be considered stable.  This prevents a fast crash loop from
-                // resetting the counter on every iteration and looping forever.
-                long uptimeMs = System.currentTimeMillis() - processStartTime;
-                if (uptimeMs >= STABILITY_THRESHOLD_MS) {
-                    logger.debug("go2rtc was stable for {}ms — resetting restart counter", uptimeMs);
-                    restartCount.set(0);
+                if (proc != handled) {
+                    handled = proc;
+                    logExit(exitCode);
+                    // Only a process that lived long enough to count as stable resets the
+                    // restart counter, so a fast crash loop backs off instead of relaunching
+                    // every 2 s.
+                    long uptimeMs = System.currentTimeMillis() - processStartTime;
+                    if (uptimeMs >= stabilityThresholdMs) {
+                        logger.debug("go2rtc was stable for {}ms — resetting restart counter", uptimeMs);
+                        restartCount.set(0);
+                    }
                 }
 
                 int attempts = restartCount.incrementAndGet();
                 long delay = restartBaseDelayMs * (1L << Math.min(attempts - 1, MAX_BACKOFF_DOUBLINGS));
+                recordDelay(delay);
                 if (attempts == MAX_RESTART_ATTEMPTS + 1) {
                     logger.error("go2rtc has failed {} times in a row; it is still restarted, every {} ms at most",
                         MAX_RESTART_ATTEMPTS, restartBaseDelayMs << MAX_BACKOFF_DOUBLINGS);
@@ -448,6 +458,7 @@ public class Go2RtcManager {
 
     /** Logs an exit other than at shutdown, with the process's last output lines. */
     private void logExit(int exitCode) throws InterruptedException {
+        exitsLogged.incrementAndGet();
         Thread reader = logReaderThread;
         if (reader != null) {
             reader.join(2000); // the rest of the output (a panic's dump) is still in the pipe
@@ -476,6 +487,33 @@ public class Go2RtcManager {
     synchronized void setForTest(Path binary, long baseDelayMs) {
         this.binaryPath = binary;
         this.restartBaseDelayMs = baseDelayMs;
+    }
+
+    /** As above, and the uptime that counts as a healthy run (60 s in production), for tests. */
+    synchronized void setForTest(Path binary, long baseDelayMs, long stabilityMs) {
+        setForTest(binary, baseDelayMs);
+        this.stabilityThresholdMs = stabilityMs;
+    }
+
+    /** Exits logged so far (one per process that exited), for tests. */
+    int exitsLogged() {
+        return exitsLogged.get();
+    }
+
+    /** The waits before each restart so far (the latest 100), for tests. */
+    List<Long> restartDelays() {
+        synchronized (restartDelays) {
+            return List.copyOf(restartDelays);
+        }
+    }
+
+    private void recordDelay(long delay) {
+        synchronized (restartDelays) {
+            restartDelays.addLast(delay);
+            while (restartDelays.size() > 100) {
+                restartDelays.removeFirst();
+            }
+        }
     }
 
     /**
