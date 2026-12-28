@@ -18,6 +18,10 @@ import './App.scss'
 type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'auth_required'
 
 const STORAGE_KEY = 'camera-driver-active-view'
+// After an answer for this tab's user while another tab has recorded someone else: ask again in
+// 1 s, at most 3 times in a row, then at the usual interval (the shared cookie makes the tabs agree).
+const RECHECK_MS = 1000
+const MAX_QUICK_RECHECKS = 3
 
 function App() {
   const [status, setStatus] = useState<ConnectionStatus>('connecting')
@@ -51,12 +55,15 @@ function App() {
   // check is numbered, and an answer older than the newest one handled is dropped.
   const sentRef = useRef(0)
   const handledRef = useRef(0)
+  // Answers in a row for this tab's user while another user is recorded (see checkHealth).
+  const mismatchesRef = useRef(0)
 
   // onReturn: a check made because the tab is back in front (or another tab changed the user). It
   // is extra: its failure during an outage is not another failed attempt, and it leaves a pending
   // timed check where it is, so returning to the tab neither hastens nor postpones the banner.
   const checkHealth = useCallback(async (onReturn = false) => {
     const seq = ++sentRef.current
+    let recheck = false
     try {
       const res = await apiFetch(API_ENDPOINTS.health)
       const data: HealthData | null = res.ok ? await res.json() : null
@@ -82,9 +89,23 @@ function App() {
           forgetEngines()
           if (stored !== tag) clearPerUserData()
           setViewsKey(k => k + 1)
+          storeCaller(tag)
+          mismatchesRef.current = 0
+        } else if (stored === null) {
+          // Nothing recorded (a first visit, or storage cleared): this user's data from now on.
+          storeCaller(tag)
+          mismatchesRef.current = 0
+        } else if (stored !== tag) {
+          // Still this tab's user, but another tab has recorded someone else since: an answer to a
+          // check sent before that sign-in, or this tab is yet to hear of it. The record is left
+          // alone (writing this user back would hand their Live View data to the other one, and
+          // keeps this tab's writes blocked), and the user is asked again soon.
+          recheck = mismatchesRef.current < MAX_QUICK_RECHECKS
+          mismatchesRef.current++
+        } else {
+          mismatchesRef.current = 0
         }
         callerRef.current = tag
-        storeCaller(tag)
         setViewsOwner(tag)
         setHeld(false)
         resumeSession()
@@ -110,15 +131,15 @@ function App() {
     }
 
     // An extra check leaves a pending timed one alone; it sets one only if none is pending (the
-    // timed check is in flight, its answer still to come).
-    if (onReturn && healthTimerRef.current !== null) return
+    // timed check is in flight, its answer still to come). A recheck replaces it with a sooner one.
+    if (onReturn && !recheck && healthTimerRef.current !== null) return
     if (healthTimerRef.current !== null) {
       window.clearTimeout(healthTimerRef.current)
     }
     healthTimerRef.current = window.setTimeout(() => {
       healthTimerRef.current = null
       checkHealth()
-    }, intervalRef.current)
+    }, recheck ? RECHECK_MS : intervalRef.current)
   }, [])
 
   const fetchMetrics = useCallback(async () => {
@@ -208,7 +229,15 @@ function App() {
 
   const renderActiveView = () => {
     if (held) {
-      return <div className="views-held" role="status">Connecting…</div>
+      // What the connection is doing, in the banner's words while it is down.
+      return (
+        <div className="views-held" role="status">
+          <Camera size={32} className="views-held-icon" aria-hidden="true" />
+          <p className="views-held-title">
+            {status === 'disconnected' ? 'Unable to connect to the gateway. Retrying…' : 'Connecting to the gateway…'}
+          </p>
+        </div>
+      )
     }
     switch (activeView) {
       case 'cameras':

@@ -245,7 +245,7 @@ describe('App: a session that ends', () => {
     caller = 'default:bob'
     render(<App />)
     expect(screen.queryByTestId('diagnostics')).toBeNull()
-    expect(screen.getByText('Connecting…')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('Connecting to the gateway…')
     await advance(0)
     expect(screen.queryByTestId('diagnostics')).toBeTruthy()
     expect(localStorage.getItem('camera-driver-grid-events')).toBeNull()
@@ -268,20 +268,72 @@ describe('App: a session that ends', () => {
     expect(localStorage.getItem('camera-driver-grid-events')).toContain('Bob')
   })
 
-  it('returning to the tab every 4 s during an outage does not hold back the banner: it shows by the third timed check, at 35 s', async () => {
+  // Extra checks (a tab return, another tab's record changing) every 4 s during an outage: none
+  // counts as a failed attempt or moves the timed check, so the banner comes with the third timed
+  // failure (5 s, 15 s, 35 s), neither sooner nor later.
+  it.each([
+    ['returning to the tab', () => window.dispatchEvent(new Event('focus'))],
+    ['another tab recording a user', () => window.dispatchEvent(new StorageEvent('storage', { key: 'camera-driver-caller' }))],
+  ])('%s every 4 s during an outage neither hastens nor holds back the banner: it shows by the third timed check, at 35 s', async (_what, extraCheck) => {
     render(<App />)
     await advance(0)
     healthStatus = 'network-error'
-    // Timed checks fail at 5 s, 15 s and 35 s; the third shows the banner.
     let t = 0
     while (t < 36_000) {
       await advance(4_000)
       t += 4_000
-      window.dispatchEvent(new Event('focus'))
+      extraCheck()
       await advance(0)
       if (t < 32_000) expect(screen.queryByText(/Unable to connect/)).toBeNull()
     }
     expect(screen.queryByText(/Unable to connect/)).toBeTruthy()
+  })
+
+  it('held through an outage: the place of the view says what the banner says, not "Connecting"', async () => {
+    localStorage.setItem('camera-driver-caller', callerTag('default:alice'))
+    healthStatus = 'network-error'
+    render(<App />)
+    await advance(0)
+    expect(screen.getByRole('status').textContent).toBe('Connecting to the gateway…')
+    // Failures at 0 s, 10 s and 30 s: the third shows the banner.
+    await advance(35_000)
+    expect(screen.queryByText(/Unable to connect to Camera Driver gateway/)).toBeTruthy()
+    expect(screen.getAllByRole('status').map(s => s.textContent)).toContain('Unable to connect to the gateway. Retrying…')
+    expect(screen.queryByTestId('diagnostics')).toBeNull()
+    // The gateway back: the view.
+    healthStatus = 200
+    await advance(30_000)
+    expect(screen.queryByTestId('diagnostics')).toBeTruthy()
+  })
+
+  it('a late answer for this tab\'s user, after another tab recorded someone else, does not write this user back: their Live View data is not kept as the other\'s', async () => {
+    render(<App />)
+    await advance(0)
+    expect(localStorage.getItem('camera-driver-caller')).toBe(callerTag('default:alice'))
+    // The timed check (at 5 s), sent with Alice's cookie, is answered late.
+    let release: () => void = () => {}
+    vi.mocked(apiFetch).mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      release = () => resolve(reply(200, { status: 'ok', version: '4.0.0', caller: 'default:alice' }))
+    }))
+    await advance(5_000)
+    // Meanwhile Bob signs in in another tab: it clears, records Bob and saves his events. (This tab
+    // is in the background: its storage event is yet to come.)
+    caller = 'default:bob'
+    localStorage.setItem('camera-driver-caller', callerTag('default:bob'))
+    localStorage.setItem('camera-driver-grid-events', '[{"camera":"CamB","message":"Bob\'s"}]')
+    release()
+    await advance(0)
+    // Alice's late answer: Bob stays recorded (so this tab's Live View still cannot write), and
+    // Bob's data is untouched.
+    expect(localStorage.getItem('camera-driver-caller')).toBe(callerTag('default:bob'))
+    expect(localStorage.getItem('camera-driver-grid-events')).toContain('Bob')
+    expect(mounts).toEqual({ count: 1, unmounts: 0 })
+    // Asked again within a second: Bob, so this tab's views start again for him, and his data,
+    // already his, is kept.
+    await advance(1_000)
+    expect(mounts).toEqual({ count: 2, unmounts: 1 })
+    expect(localStorage.getItem('camera-driver-caller')).toBe(callerTag('default:bob'))
+    expect(localStorage.getItem('camera-driver-grid-events')).toContain('Bob')
   })
 
   it('a failure older than an answer already handled is dropped: it neither counts nor delays the next check', async () => {

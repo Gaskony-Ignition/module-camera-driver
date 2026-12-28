@@ -479,6 +479,24 @@
   flex-shrink: 0;
 }
 
+/* Views held until the gateway says who this is (someone's Live View data is stored): laid out
+   like the other empty states (CamerasView's no-devices message), from the theme's tokens. */
+.app-wrapper .views-held {
+  text-align: center;
+  padding: 48px 20px;
+  color: var(--text-tertiary);
+}
+
+.app-wrapper .views-held-icon {
+  opacity: 0.5;
+  margin-bottom: 12px;
+}
+
+.app-wrapper .views-held-title {
+  font-size: var(--font-size-lg);
+  margin: 0;
+}
+
 /* ==========================================================================
    Animations
    ========================================================================== */
