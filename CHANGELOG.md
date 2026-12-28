@@ -139,14 +139,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Connection Browser: a session that ends while the page is open (a gateway restart, a
-  sign-out elsewhere) now covers the views with the sign-in card and keeps them as they were.
-  The page used to swap its views for the card, so signing in again started every view from
-  nothing: the Diagnostics log at the newest lines and no longer paused, Live View's cells empty.
+  sign-out elsewhere) now covers the views with the sign-in card and keeps them, so the same user
+  signing in again finds each view where it was. The page used to swap its views for the card, so
+  signing in again started every view from nothing: the Diagnostics log at the newest lines and no
+  longer paused, Live View's cells empty. While covered: the card stays until the gateway answers
+  again (a network error does not take it away), live video and Live View snapshots stop (and
+  start again after), the skip link is hidden and "Log In to Gateway" has the focus. A different
+  user signing in (another tab of the same browser) gets new views, none of the last user's.
+  `/health` names its caller (identity provider and user id; empty for an API token or a
+  security zone) for that.
 
 - go2rtc is never given up on. After five quick failures in a row the module stopped restarting
   it until the module itself restarted, leaving every camera without video, with nothing in the
   Gateway Config UI to say so. It is now restarted after each exit, the wait doubling from 2 s
-  to at most 64 s, and an error is logged once after the fifth failure in a row.
+  to at most 64 s (back to 2 s after a run of a minute or more), and an error is logged once
+  after the fifth failure in a row. A relaunch that fails (the binary gone, a fork refused) does
+  not log the last exit again, nor take that process's age for a healthy run.
 
 - Diagnostics log: each line is shown once, and the level filter shows only that level. Each
   10 s refresh fetched again the lines already shown, so the panel listed them several times and
