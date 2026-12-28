@@ -200,6 +200,10 @@ public class CameraModuleHook extends AbstractDeviceModuleHook {
             logger.error("Error shutting down ONVIF routes", e);
         }
 
+        // PTZ call threads and the SOAP deadline timer: none may outlive the module.
+        com.gaskony.camera.gateway.servlet.handlers.PtzHandler.shutdownCalls();
+        com.gaskony.camera.gateway.onvif.ONVIFClient.shutdownDeadlines();
+
         SnapshotHandler.resetCounters();
         StreamHandler.resetCounters();
 

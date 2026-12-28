@@ -24,9 +24,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -39,10 +41,17 @@ public class PtzHandler extends BaseHandler {
      * request then waits for the camera's answer before it is told the camera is slow (504; the
      * command still goes, and keeps the turn until the camera answers or times out). Together the
      * most a PTZ request takes at the gateway, whatever the device's timeout: the Connection
-     * Browser's and the Perspective pad's request timeout (ptzHold.ts PTZ_TIMEOUT_MS) is above it.
+     * Browser's and the Perspective pad's request timeout (PTZ_TIMEOUT_MS in
+     * web-ui/src/hooks/usePtzHold.ts) is above it.
      */
     static final long TURN_WAIT_MS = 15_000;
     static final long CALL_WAIT_MS = 15_000;
+    /**
+     * The longest a call keeps its camera's turn. The call ends long before in practice (ONVIFClient
+     * gives a request up after three device timeouts); past this the turn is given back and the call
+     * cancelled whatever it is doing, so a call that never ends cannot refuse every later command.
+     */
+    static final long TURN_HOLD_MS = 60_000;
 
     /** A camera's PTZ order: whose turn it is, and the newest command that has come in. */
     static final class Order {
@@ -66,11 +75,51 @@ public class PtzHandler extends BaseHandler {
     }
 
     /** The camera calls, off the servlet threads, so a slow camera holds no request past its bound. */
-    private static final ExecutorService PTZ_CALLS = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "camera-driver-ptz");
-        t.setDaemon(true);
-        return t;
-    });
+    private static ExecutorService ptzCalls;
+    /** Gives a call's turn back at TURN_HOLD_MS. */
+    private static ScheduledExecutorService ptzTimers;
+
+    private static synchronized ExecutorService calls() {
+        if (ptzCalls == null || ptzCalls.isShutdown()) {
+            ptzCalls = Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "camera-driver-ptz");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return ptzCalls;
+    }
+
+    private static synchronized ScheduledExecutorService timers() {
+        if (ptzTimers == null || ptzTimers.isShutdown()) {
+            ptzTimers = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "camera-driver-ptz-turn");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return ptzTimers;
+    }
+
+    /**
+     * Stops the PTZ call threads (module shutdown): a call still running is interrupted, and no
+     * thread keeps the module's classloader after an upgrade. Made again if a command comes after.
+     */
+    public static synchronized void shutdownCalls() {
+        if (ptzCalls != null) {
+            ptzCalls.shutdownNow();
+            ptzCalls = null;
+        }
+        if (ptzTimers != null) {
+            ptzTimers.shutdownNow();
+            ptzTimers = null;
+        }
+    }
+
+    /** The pool the next call runs on (tests: that a shutdown ends it). */
+    static synchronized ExecutorService callPool() {
+        return calls();
+    }
 
     /** One PTZ call to the camera. */
     @FunctionalInterface
@@ -80,12 +129,13 @@ public class PtzHandler extends BaseHandler {
 
     private final long turnWaitMs;
     private final long callWaitMs;
+    private final long turnHoldMs;
 
     public PtzHandler(GatewayContext context,
                       CameraExtensionPoint cameraExtensionPoint,
                       Go2RtcManager go2RtcManager,
                       String moduleVersion) {
-        this(context, cameraExtensionPoint, go2RtcManager, moduleVersion, TURN_WAIT_MS, CALL_WAIT_MS);
+        this(context, cameraExtensionPoint, go2RtcManager, moduleVersion, TURN_WAIT_MS, CALL_WAIT_MS, TURN_HOLD_MS);
     }
 
     /** With other bounds, for tests. */
@@ -94,10 +144,12 @@ public class PtzHandler extends BaseHandler {
                Go2RtcManager go2RtcManager,
                String moduleVersion,
                long turnWaitMs,
-               long callWaitMs) {
+               long callWaitMs,
+               long turnHoldMs) {
         super(context, cameraExtensionPoint, go2RtcManager, moduleVersion);
         this.turnWaitMs = turnWaitMs;
         this.callWaitMs = callWaitMs;
+        this.turnHoldMs = turnHoldMs;
     }
 
     /**
@@ -133,21 +185,36 @@ public class PtzHandler extends BaseHandler {
             response.getWriter().write("{\"success\":true,\"superseded\":true}");
             return;
         }
+        // The turn is given back once: when the call ends (answered, failed or cancelled), or at
+        // turnHoldMs, whichever comes first.
+        AtomicBoolean given = new AtomicBoolean();
+        Runnable giveBack = () -> {
+            if (given.compareAndSet(false, true)) {
+                order.turn.release();
+            }
+        };
         Future<?> sent;
         try {
-            sent = PTZ_CALLS.submit(() -> {
+            sent = calls().submit(() -> {
                 try {
                     call.run(client);
                     return null;
                 } finally {
-                    order.turn.release();
+                    giveBack.run();
                 }
             });
         } catch (RejectedExecutionException e) {
-            order.turn.release();
+            giveBack.run();
             response.sendError(503, "PTZ " + what + " refused: " + e.getMessage());
             return;
         }
+        timers().schedule(() -> {
+            if (!sent.isDone()) {
+                logger.warn("PTZ {} for device {}: no end after {} ms; the camera's turn is given back", what, deviceName, turnHoldMs);
+                giveBack.run();
+                sent.cancel(true);
+            }
+        }, turnHoldMs, TimeUnit.MILLISECONDS);
         try {
             sent.get(callWaitMs, TimeUnit.MILLISECONDS);
             response.setContentType("application/json");

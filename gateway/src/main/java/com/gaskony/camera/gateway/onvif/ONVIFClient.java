@@ -25,6 +25,10 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * ONVIF Client for communicating with ONVIF-compatible devices.
@@ -36,6 +40,37 @@ public class ONVIFClient implements Closeable {
     static final String CONTINUOUS_MOVE_TIMEOUT = "PT5S";
 
     private static final Logger logger = LoggerFactory.getLogger(ONVIFClient.class);
+
+    /**
+     * A SOAP request as a whole (every redirect hop, the auth challenge, the body) is given up
+     * after this many device timeouts. The timeouts the HTTP client has are per step (a connection
+     * from the pool, the connect, each read), so a camera that trickles its answer a byte at a
+     * time, or a request stuck in the client, could otherwise last for ever, and a PTZ command
+     * then held its camera's turn (PtzHandler) for ever.
+     */
+    static final int TOTAL_TIMEOUTS = 3;
+
+    private static ScheduledExecutorService deadlines;
+
+    /** The timer that aborts a request at its deadline (made again after a shutdown). */
+    private static synchronized ScheduledExecutorService deadlines() {
+        if (deadlines == null || deadlines.isShutdown()) {
+            deadlines = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "camera-driver-soap-deadline");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return deadlines;
+    }
+
+    /** Stops the deadline timer (module shutdown), so no thread keeps the module's classloader. */
+    public static synchronized void shutdownDeadlines() {
+        if (deadlines != null) {
+            deadlines.shutdownNow();
+            deadlines = null;
+        }
+    }
 
     private final String deviceUrl;
     private final String username;
@@ -388,11 +423,19 @@ public class ONVIFClient implements Closeable {
         }
 
         String currentUrl = url;
+        long totalMs = (long) TOTAL_TIMEOUTS * timeout;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalMs);
         for (int redirects = 0; redirects <= 3; redirects++) {
             HttpPost post = new HttpPost(currentUrl);
             post.setHeader("Content-Type", "application/soap+xml; charset=utf-8");
             post.setEntity(new StringEntity(soapRequest, StandardCharsets.UTF_8));
 
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMs <= 0) {
+                throw new IOException("No answer from the camera within " + (totalMs / 1000) + " s: " + currentUrl);
+            }
+            // Aborts the request (connect, send, or a body still arriving) at the deadline.
+            ScheduledFuture<?> abort = deadlines().schedule(post::cancel, remainingMs, TimeUnit.MILLISECONDS);
             try (ClassicHttpResponse response = httpClient.execute(post)) {
                 int statusCode = response.getCode();
 
@@ -452,8 +495,14 @@ public class ONVIFClient implements Closeable {
                     throw new IOException("Empty response from ONVIF device");
                 }
             } catch (IOException e) {
+                if (post.isCancelled()) {
+                    logger.error("SOAP request to {} given up: no answer within {} s", CredentialUtil.redactUserInfo(currentUrl), totalMs / 1000);
+                    throw new IOException("No answer from the camera within " + (totalMs / 1000) + " s: " + currentUrl, e);
+                }
                 logger.error("Failed to send SOAP request to {}", CredentialUtil.redactUserInfo(currentUrl), e);
                 throw e;
+            } finally {
+                abort.cancel(false);
             }
         }
         throw new IOException("Too many SOAP redirects from: " + url);

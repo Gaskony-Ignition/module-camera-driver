@@ -426,7 +426,7 @@ class PtzHandlerTest {
      */
     @Test
     void stop_WhileTheCameraHangs_IsRefusedWith503AfterTheTurnWait() throws Exception {
-        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 200, 10_000);
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 200, 10_000, 60_000);
         CountDownLatch moveAtCamera = new CountDownLatch(1);
         CountDownLatch cameraAnswers = new CountDownLatch(1);
         doAnswer(inv -> {
@@ -462,7 +462,7 @@ class PtzHandlerTest {
      */
     @Test
     void move_SlowerThanTheCallBound_Is504AndKeepsTheTurnUntilTheCameraAnswers() throws Exception {
-        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 10_000, 200);
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 10_000, 200, 60_000);
         List<String> camera = Collections.synchronizedList(new ArrayList<>());
         CountDownLatch cameraAnswers = new CountDownLatch(1);
         doAnswer(inv -> {
@@ -544,5 +544,86 @@ class PtzHandlerTest {
             cameraAnswers.countDown();
             gatewayThreads.shutdownNow();
         }
+    }
+
+    // ---- a call that never ends; a failed call; shutdown ------------------------------------
+
+    /**
+     * A camera call that never ends (a camera trickling its answer, a request stuck in the HTTP
+     * client) gives its camera's turn back at the hold bound, and is cancelled: the next command
+     * reaches the camera. Before, every later command was refused 503 until the device restarted.
+     */
+    @Test
+    void stop_AfterACallThatNeverEnds_GetsTheTurnAtTheHoldBound() throws Exception {
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 5_000, 100, 500);
+        CountDownLatch cancelled = new CountDownLatch(1);
+        doAnswer(inv -> {
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                cancelled.countDown();
+                throw e;
+            }
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        Answer moved = new Answer();
+        Answer stopped = new Answer();
+
+        bounded.handleMove(requestContext, moved.response);
+        verify(moved.response).sendError(eq(504), contains("did not answer"));
+        long started = System.currentTimeMillis();
+        bounded.handleStop(requestContext, stopped.response);
+
+        assertThat(System.currentTimeMillis() - started).isLessThan(3000);
+        verify(onvifClient).ptzStop(PROFILE);
+        assertThat(stopped.body.toString()).isEqualTo("{\"success\":true}");
+        assertThat(cancelled.await(5, TimeUnit.SECONDS)).as("the call that never ended was cancelled").isTrue();
+    }
+
+    /**
+     * A move the camera fails gives the turn back at once: the Stop after it reaches the camera,
+     * not a 503 after the turn wait.
+     */
+    @Test
+    void stop_AfterAMoveThatFailed_ReachesTheCameraAtOnce() throws Exception {
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 200, 5_000, 60_000);
+        doThrow(new java.io.IOException("camera unreachable"))
+            .when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        Answer moved = new Answer();
+        Answer stopped = new Answer();
+
+        bounded.handleMove(requestContext, moved.response);
+        verify(moved.response).sendError(eq(500), contains("camera unreachable"));
+        bounded.handleStop(requestContext, stopped.response);
+
+        verify(onvifClient).ptzStop(PROFILE);
+        assertThat(stopped.body.toString()).isEqualTo("{\"success\":true}");
+    }
+
+    /**
+     * Module shutdown stops the PTZ call threads: a call still running is interrupted, so no
+     * thread keeps the module's classloader after an upgrade. A later command gets a new pool.
+     */
+    @Test
+    void shutdownCalls_InterruptsARunningCallAndEndsItsPool() throws Exception {
+        PtzHandler bounded = new PtzHandler(gatewayContext, cameraExtensionPoint, go2RtcManager, "4.0.0", 5_000, 100, 60_000);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        doAnswer(inv -> {
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                throw e;
+            }
+            return null;
+        }).when(onvifClient).continuousMove(anyString(), anyDouble(), anyDouble(), anyDouble());
+        ExecutorService pool = PtzHandler.callPool();
+        bounded.handleMove(requestContext, new Answer().response);
+
+        PtzHandler.shutdownCalls();
+
+        assertThat(interrupted.await(5, TimeUnit.SECONDS)).as("the running call was interrupted").isTrue();
+        assertThat(pool.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(PtzHandler.callPool()).isNotSameAs(pool);
     }
 }

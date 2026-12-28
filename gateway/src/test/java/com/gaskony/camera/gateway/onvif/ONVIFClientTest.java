@@ -569,4 +569,45 @@ class ONVIFClientTest {
         assertThat(profiles).hasSize(1);
         assertThat(profiles.get(0).hasPtz()).isFalse();
     }
+
+    // ==================== Total deadline ====================
+
+    /**
+     * A camera that trickles its answer (a byte well within each read timeout, for ever) is given
+     * up after three device timeouts in all: the HTTP client's timeouts are per read, so before this
+     * the request lasted as long as the camera kept trickling.
+     */
+    @Test
+    void sendSoapRequest_ToACameraThatTricklesItsAnswer_IsGivenUpAtTheTotalDeadline() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        server.createContext("/", ex -> {
+            ex.getRequestBody().readAllBytes();
+            ex.sendResponseHeaders(200, 0);
+            try (java.io.OutputStream out = ex.getResponseBody()) {
+                for (int i = 0; i < 100; i++) {
+                    out.write(' ');
+                    out.flush();
+                    Thread.sleep(300);
+                }
+            } catch (InterruptedException | IOException ignored) {
+                // the client went away
+            }
+        });
+        server.start();
+        ONVIFClient trickled = new ONVIFClient("127.0.0.1", server.getAddress().getPort(), "admin", "password",
+            false, 1, SslValidationMode.STRICT);
+        try {
+            long started = System.currentTimeMillis();
+            assertThatThrownBy(trickled::getDeviceInformation)
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("No answer from the camera within 3 s");
+            long took = System.currentTimeMillis() - started;
+            assertThat(took).isBetween(2_500L, 8_000L);
+        } finally {
+            trickled.close();
+            server.stop(0);
+        }
+    }
 }
