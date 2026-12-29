@@ -6,7 +6,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -109,6 +112,36 @@ class Go2RtcMonitorTest {
         assertThat(fakes()).as("go2rtc running after seven failures in a row").hasSize(1);
         assertThat(manager.monitorCount()).isEqualTo(1);
         manager.stop();
+    }
+
+    /**
+     * The one ERROR for a crash loop comes when the sixth failure in a row is handled, not at the
+     * fifth, and is not repeated for the seventh and eighth. Read from stderr, where the test
+     * binding (slf4j-simple) writes the manager's log.
+     */
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void crashLoop_logsOneError_atTheSixthFailureInARow() throws Exception {
+        manager.setForTest(standIn("fail", "fail", "fail", "fail", "fail", "fail", "fail", "fail", "run"), 10);
+        PrintStream stderr = System.err;
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(log, true, StandardCharsets.UTF_8));
+        try {
+            manager.startProcess(dir.resolve("go2rtc.yaml"));
+            waitFor(() -> !fakes().isEmpty(), 30_000);
+            assertThat(fakes()).hasSize(1);
+            manager.stop();
+        } finally {
+            System.setErr(stderr);
+            stderr.print(log.toString(StandardCharsets.UTF_8));
+        }
+        List<String> exitsAndErrors = log.toString(StandardCharsets.UTF_8).lines()
+            .filter(l -> l.contains("Go2RtcManager - "))
+            .filter(l -> l.contains("go2rtc process exited unexpectedly") || l.contains(" ERROR "))
+            .map(l -> l.contains(" ERROR ") ? "error" : "exit")
+            .toList();
+        assertThat(exitsAndErrors).containsExactly(
+            "exit", "exit", "exit", "exit", "exit", "exit", "error", "exit", "exit");
     }
 
     /**

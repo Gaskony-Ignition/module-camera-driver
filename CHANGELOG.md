@@ -162,8 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - go2rtc is never given up on. After five quick failures in a row the module stopped restarting
   it until the module itself restarted, leaving every camera without video, with nothing in the
   Gateway Config UI to say so. It is now restarted after each exit, the wait doubling from 2 s
-  to at most 64 s (back to 2 s after a run of a minute or more), and an error is logged once
-  after the fifth failure in a row. A relaunch that fails (the binary gone, a fork refused) does
+  to at most 64 s (back to 2 s after a run of a minute or more), and an error is logged once,
+  at the sixth failure in a row. A relaunch that fails (the binary gone, a fork refused) does
   not log the last exit again, nor take that process's age for a healthy run. An exit within
   a second of starting is logged once (it was also logged at ERROR, without its output).
 
