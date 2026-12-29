@@ -19,16 +19,24 @@ Without a signing key each build makes the `.unsigned.modl` form of the name. Su
 
 ## What was tested on 2027
 
-All of these runs used the unsigned 2027 file and are recorded in the commit named. The number of tests grew between them.
+The full real-gateway runs on record, with the 2027 file. The number of tests grew between them. "Unsigned" is marked only
+where the record says so; the other records do not say which form was used.
 
-| Commit (date) | Run | Result |
-| --- | --- | --- |
-| `8313b22` (26/12/2026) | `node tests/run.js` | 122/122 |
-| `9e3979e` (26/12/2026) | real-gateway suite | 122/122 |
-| `bab0c7b`, `84c2dac` (26/12/2026) | real-gateway suite | 124/124 each |
-| `574431d` (26/12/2026) | real-gateway suite | 125/125 |
-| `279f253` (28/12/2026) | full run | 131/133: the go2rtc exit below |
-| `3743852` (28/12/2026) | full run | 134/134 |
+| Code run | Recorded in | Result | Unsigned |
+| --- | --- | --- | --- |
+| the `cloud/2027-gas-480` work (23/12/2026) | `840f716` | two runs: 112/113 (one Diagnostics level-filter timeout, not reproduced), then 113/113 | not stated |
+| `8313b22` (26/12/2026) | `8313b22` | 122/122 | yes |
+| `9e3979e` (26/12/2026) | `9e3979e` | 122/122 | yes |
+| `bab0c7b`, `84c2dac` (26/12/2026) | each its own commit | 124/124 each | yes |
+| `574431d` (26/12/2026) | `574431d` | 125/125 | yes |
+| `279f253` (28/12/2026) | `3743852` | 131/133: the go2rtc exit below | not stated |
+| `3743852` (28/12/2026) | `d6436f3` | 134/134 | not stated |
+
+`840f716` is on `cloud/2027-gas-480` and is not an ancestor of the released code.
+
+The wrong-file checks passed in both directions on 25/12/2026, at `7480bb8` with unsigned files: 8.3.10 refused the 2027
+file and 2027.2.0-beta4 refused the 8.3 file (module `FAULTED`, `/data/camera-driver/health` 404, the gateway log naming
+the required version). Recorded in `docs/reviews/review-12.md`, which is on branch `cloud/review-camera-12` only.
 
 Two things earlier 2027 runs turned up:
 
@@ -43,6 +51,9 @@ In the full 2027 run of `279f253`, two `tests/devices.test.js` go2rtc-cleanup ca
 connections on 127.0.0.1:1984. The reading then was that go2rtc had exited and was being restarted. That run's gateway log
 went with the rig, so neither the exit nor its cause was seen. No product cause was found, and the kernel log showed no
 out-of-memory kill.
+
+The same two cases had failed the same way once before, on 8.3.10 (`dfce93b`, 24/12/2026: run 1 113/115, not reproduced
+in runs 2 to 4), so the symptom is not known to be particular to 2027.
 
 It was not reproduced. The evidence is the commit messages of `3743852`, `d6436f3` and `6e4d0e2`
 (`git log --all --grep=go2rtc`), all dated 28/12/2026. They give these 2027 runs, but not the command lines or the logs:
@@ -66,6 +77,5 @@ failed real-gateway run keeps the gateway's log and prints every go2rtc exit (`d
   its 140 real-gateway tests, has no recorded full run on 2027.
 - No run of the signed 2027 file (`real2027` and `refusal2027` in [TESTING.md](TESTING.md#suites) are the commands), and
   so no record of installing it through certificate trust on 2027.
-- No recorded result of the wrong-file checks (`tests/refusal.js`, either direction).
 - The Designer suite runs on 8.3 only.
 - Any 2027 beta other than beta4. The final 2027 release may need a rebuild.

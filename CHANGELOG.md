@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The error logged for a go2rtc crash loop said it had failed 5 times in a row when the sixth
+  failure had just been counted. It now gives the count.
+
 ## [4.0.0] - 2026-12-25
 
 **Type:** MAJOR — security hardening, removals, device status and viewer improvements

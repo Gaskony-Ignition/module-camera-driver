@@ -142,6 +142,7 @@ class Go2RtcMonitorTest {
             .toList();
         assertThat(exitsAndErrors).containsExactly(
             "exit", "exit", "exit", "exit", "exit", "exit", "error", "exit", "exit");
+        assertThat(log.toString(StandardCharsets.UTF_8)).contains("go2rtc has failed 6 times in a row;");
     }
 
     /**

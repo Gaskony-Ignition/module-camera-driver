@@ -440,7 +440,7 @@ public class Go2RtcManager {
                 recordDelay(delay);
                 if (attempts == MAX_RESTART_ATTEMPTS + 1) {
                     logger.error("go2rtc has failed {} times in a row; it is still restarted, every {} ms at most",
-                        MAX_RESTART_ATTEMPTS, restartBaseDelayMs << MAX_BACKOFF_DOUBLINGS);
+                        attempts, restartBaseDelayMs << MAX_BACKOFF_DOUBLINGS);
                 }
                 logger.info("Restarting go2rtc in {}ms (attempt {})", delay, attempts);
                 Thread.sleep(delay);
