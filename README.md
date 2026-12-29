@@ -168,6 +168,7 @@ The gateway UI, the standalone dedicated page and the Perspective `CameraViewer`
 | [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) | Bundled software, its licences, and the ffmpeg (GPL) source offer |
 | [docs/TESTING.md](docs/TESTING.md) | How to run the unit and real-gateway tests; the action inventory |
 | [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Known issues |
+| [docs/IGNITION-2027.md](docs/IGNITION-2027.md) | The Ignition 2027 (beta) file: what differs, what was tested and what was not |
 
 ## Camera Resources
 
