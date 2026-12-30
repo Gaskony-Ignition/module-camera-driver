@@ -41,7 +41,7 @@ the version read from `build.gradle.kts`), and before a container starts the rig
 file's required version and stops if it is not the image's major version. After the install the
 rig reads the module's row on the gateway's Modules page (`/app/platform/system/modules` on both)
 and stops unless it says the module is running. Ignition 2027 is Inductive Automation's beta: the
-2027 file is tested on 2027.2.0-beta4 only. `tests/refusal.js` installs the other version's file
+2027 file is tested on 2027.2.0-beta4 and beta5 only. `tests/refusal.js` installs the other version's file
 the same way and passes (exit 0) only if the module is not running (its Modules row, and
 `/data/camera-driver/health` answering 404) and the gateway's log says it requires another
 Ignition version (`CAMDRV_MODL` may name a signed file for the other version instead). The
@@ -112,7 +112,7 @@ goes with the rig): `tests/run.js` saves `docker logs` of the gateway to a file 
 before the rig is removed, prints its path, and prints every go2rtc exit the module logged with
 go2rtc's last output. Known open item: the 2027.2.0-beta4 run of 279f253 failed the two
 devices.test.js go2rtc-cleanup cases once, with go2rtc's API refusing connections (go2rtc had
-exited and was being restarted); it was not reproduced in seven 2027 runs since (one with a 3 s
+exited and was being restarted); it was not reproduced in at least seven 2027 runs since (one with a 3 s
 go2rtc/port sampler), and that run's log was lost. The module now restarts go2rtc without ever
 giving up, and the next such failure keeps its log.
 

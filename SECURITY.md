@@ -191,8 +191,7 @@ checked against SHA-256 digests pinned in `gateway/build.gradle.kts`, and packed
 
 ## Reporting a vulnerability
 
-Please do not open a public issue with details. Use the repository's private vulnerability
-reporting (the Security tab) if it is enabled; otherwise open an issue asking for a private
-contact, without details. Include the module version, the gateway version and the steps to
-reproduce. This is a personal open-source project (see [NOTICE.md](NOTICE.md)): reports are
-welcome, but no response time is promised.
+Please do not open a public issue with details. Report it privately: on the repository's
+Security tab, press **Report a vulnerability**. Include the module version, the gateway version
+and the steps to reproduce. This is a personal open-source project (see [NOTICE.md](NOTICE.md)):
+reports are welcome, but no response time is promised.
