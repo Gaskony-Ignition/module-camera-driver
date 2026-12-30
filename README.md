@@ -88,7 +88,7 @@ Install the `.modl` for your gateway's version on its Modules page:
 `CameraDriver-<version>.modl` is for Ignition 8.3, `CameraDriver-<version>-ignition2027.modl` for
 Ignition 2027 (same code). To build the 2027 file yourself, run `./gradlew build -Ptarget2027`.
 Ignition 2027 is a beta (pre-release) from Inductive Automation: the 2027 file is tested on
-2027.2.0-beta4 only and may need rebuilding for the final 2027 release. A gateway refuses the other
+2027.2.0-beta4 and beta5 only and may need rebuilding for the final 2027 release. A gateway refuses the other
 version's file: the module does not start and the gateway log says it requires another Ignition version.
 Upgrading from 3.x: read
 the 4.0.0 notes in [CHANGELOG.md](CHANGELOG.md) first (removed device-type alias,

@@ -41,7 +41,7 @@ the version read from `build.gradle.kts`), and before a container starts the rig
 file's required version and stops if it is not the image's major version. After the install the
 rig reads the module's row on the gateway's Modules page (`/app/platform/system/modules` on both)
 and stops unless it says the module is running. Ignition 2027 is Inductive Automation's beta: the
-2027 file is tested on 2027.2.0-beta4 only. `tests/refusal.js` installs the other version's file
+2027 file is tested on 2027.2.0-beta4 and beta5 only. `tests/refusal.js` installs the other version's file
 the same way and passes (exit 0) only if the module is not running (its Modules row, and
 `/data/camera-driver/health` answering 404) and the gateway's log says it requires another
 Ignition version (`CAMDRV_MODL` may name a signed file for the other version instead). The

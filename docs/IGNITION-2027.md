@@ -1,8 +1,9 @@
 # Ignition 2027 (beta)
 
 What is known about Camera Driver 4.0.0 on Inductive Automation's Ignition 2027 beta. Ignition 2027 is a pre-release; the
-image used here is `inductiveautomation/ignition:2027.2.0-beta4`. This page gathers what the repository records (the
-CHANGELOG, [TESTING.md](TESTING.md), `docs/reviews/` and commit messages); it is not a new test run.
+images used are `inductiveautomation/ignition:2027.2.0-beta4` and `:2027.2.0-beta5`. This page gathers what the
+repository records (the CHANGELOG, [TESTING.md](TESTING.md), `docs/reviews/` and commit messages), and the runs of the
+signed 4.0.0 files on 29/12/2026, whose records are kept outside the repository.
 
 ## Two files
 
@@ -19,8 +20,27 @@ Without a signing key each build makes the `.unsigned.modl` form of the name. Su
 
 ## What was tested on 2027
 
-The full real-gateway runs on record, with the 2027 file. The number of tests grew between them. "Unsigned" is marked only
-where the record says so; the other records do not say which form was used.
+### 4.0.0 as released, signed
+
+Both files were built from `v4.0.0` (`a023f6c`), signed, and run on 29/12/2026 with unsigned modules not allowed; the
+gateway accepted the module through its signing certificate.
+
+| Run ([TESTING.md](TESTING.md#suites)) | Gateway | Result |
+| --- | --- | --- |
+| `real2027` with the signed 2027 file | 2027.2.0-beta4 | passed |
+| `real2027` with the signed 2027 file | 2027.2.0-beta5 | 140/140 |
+| `refusal2027`: the signed 8.3 file | 2027.2.0-beta4 and beta5 | refused |
+| `refusal83`: the signed 2027 file | 8.3.10 | refused |
+
+The beta5 runs were a compatibility check, with the image as the only change to the commands. The files run were:
+
+- `CameraDriver-4.0.0-ignition2027.modl`, sha256 `57c3781ae74dbcd126b3842ec7268332dcaa9e5477f60c175820178bb3aa9e85`
+- `CameraDriver-4.0.0.modl`, sha256 `a2d227134702e402c77409d2036e45fe4f935336e0fa841a0b1d2ef593fa9f26`
+
+### Earlier runs
+
+The earlier full real-gateway runs on record, with the 2027 file. The number of tests grew between
+them. "Unsigned" is marked only where the record says so; the other records do not say which form was used.
 
 | Code run | Recorded in | Result | Unsigned |
 | --- | --- | --- | --- |
@@ -73,9 +93,5 @@ failed real-gateway run keeps the gateway's log and prints every go2rtc exit (`d
 
 ## Not tested, or not recorded
 
-- No full 2027 run is recorded after `3743852`. Product code changed after that commit, so 4.0.0 as released, with
-  its 140 real-gateway tests, has no recorded full run on 2027.
-- No run of the signed 2027 file (`real2027` and `refusal2027` in [TESTING.md](TESTING.md#suites) are the commands), and
-  so no record of installing it through certificate trust on 2027.
 - The Designer suite runs on 8.3 only.
-- Any 2027 beta other than beta4. The final 2027 release may need a rebuild.
+- Any 2027 beta other than beta4 and beta5. The final 2027 release may need a rebuild.
