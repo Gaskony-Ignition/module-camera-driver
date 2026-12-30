@@ -112,7 +112,7 @@ goes with the rig): `tests/run.js` saves `docker logs` of the gateway to a file 
 before the rig is removed, prints its path, and prints every go2rtc exit the module logged with
 go2rtc's last output. Known open item: the 2027.2.0-beta4 run of 279f253 failed the two
 devices.test.js go2rtc-cleanup cases once, with go2rtc's API refusing connections (go2rtc had
-exited and was being restarted); it was not reproduced in seven 2027 runs since (one with a 3 s
+exited and was being restarted); it was not reproduced in at least seven 2027 runs since (one with a 3 s
 go2rtc/port sampler), and that run's log was lost. The module now restarts go2rtc without ever
 giving up, and the next such failure keeps its log.
 
