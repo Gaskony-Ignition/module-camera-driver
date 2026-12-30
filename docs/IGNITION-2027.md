@@ -3,7 +3,7 @@
 What is known about Camera Driver 4.0.0 on Inductive Automation's Ignition 2027 beta. Ignition 2027 is a pre-release; the
 images used are `inductiveautomation/ignition:2027.2.0-beta4` and `:2027.2.0-beta5`. This page gathers what the
 repository records (the CHANGELOG, [TESTING.md](TESTING.md), `docs/reviews/` and commit messages), and the runs of the
-signed 4.0.0 files on 29/12/2026, whose records are kept outside the repository.
+signed 4.0.0 files, whose records are kept outside the repository.
 
 ## Two files
 
@@ -22,7 +22,7 @@ Without a signing key each build makes the `.unsigned.modl` form of the name. Su
 
 ### 4.0.0 as released, signed
 
-Both files were built from `v4.0.0` (`a023f6c`), signed, and run on 29/12/2026 with unsigned modules not allowed; the
+Both files were built from `v4.0.0` (`a023f6c`), signed, and run with unsigned modules not allowed; the
 gateway accepted the module through its signing certificate.
 
 | Run ([TESTING.md](TESTING.md#suites)) | Gateway | Result |
@@ -54,7 +54,7 @@ them. "Unsigned" is marked only where the record says so; the other records do n
 
 `840f716` is on `cloud/2027-gas-480` and is not an ancestor of the released code.
 
-The wrong-file checks passed in both directions on 25/12/2026, at `7480bb8` with unsigned files: 8.3.10 refused the 2027
+The wrong-file checks passed in both directions at `7480bb8` with unsigned files: 8.3.10 refused the 2027
 file and 2027.2.0-beta4 refused the 8.3 file (module `FAULTED`, `/data/camera-driver/health` 404, the gateway log naming
 the required version). Recorded in `docs/reviews/review-12.md`, which is on branch `cloud/review-camera-12` only.
 
@@ -88,7 +88,7 @@ It was not reproduced. The evidence is the commit messages of `3743852`, `d6436f
 `devices` suite alone passing 21/21 on the `279f253` build, which may be the run in the second row or a sixth. The rest
 are not itemised in the repository.
 
-Since then the module restarts go2rtc without ever giving up (`6e7b9f7`; it used to stop after five quick failures), and a
+The module now restarts go2rtc without ever giving up (`6e7b9f7`), and a
 failed real-gateway run keeps the gateway's log and prints every go2rtc exit (`d6436f3`).
 
 ## Not tested, or not recorded
