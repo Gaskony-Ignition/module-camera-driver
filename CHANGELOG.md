@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Build tooling only: minimatch 11.0.12 to 11.0.31 in the web-ui lockfile (GHSA-p9q2-3w37-w9wr),
+  with the two packages it requires. The built web files are unchanged.
+
 ### Fixed
 - The error logged for a go2rtc crash loop said it had failed 5 times in a row when the sixth
   failure had just been counted. It now gives the count.
